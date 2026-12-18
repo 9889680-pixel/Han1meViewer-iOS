@@ -1,0 +1,88 @@
+import SwiftUI
+
+/// Large title drawn inside a tab-root page instead of the system
+/// navigation bar. The system large title sits below a full inline
+/// bar row, leaving a large blank gap under the Dynamic Island;
+/// drawing it in content lets it sit right below the safe area
+/// with the page content following it up. Pushed pages keep the
+/// system bar (back button + inline title).
+struct RootLargeTitle: View {
+    let title: String
+
+    var body: some View {
+        HStack(alignment: .center) {
+            Text(title)
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+    }
+}
+
+struct CompatibleNavigationStack<Content: View>: View {
+    @Environment(\.tabBarVisibility) private var injected: TabBarVisibilityController?
+    @StateObject private var fallback = TabBarVisibilityController()
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    private var controller: TabBarVisibilityController { injected ?? fallback }
+
+    var body: some View {
+        if #available(iOS 17.0, *) {
+            // iOS 17+: container-level toolbar binding drives animated
+            // tab-bar slide via TabBarVisibilityController. Verified working
+            // on iOS 26.5; the modifier composition does NOT trigger the
+            // navigation-layout race seen on iPadOS 16.
+            //
+            // Routed through ObservedNavigationStack so changes to the
+            // controller's @Published `visibility` actually re-render the
+            // toolbar binding — @Environment-injected ObservableObjects
+            // don't auto-track @Published the way @EnvironmentObject would,
+            // so we re-establish reactivity via @ObservedObject inside.
+            ObservedNavigationStack(controller: controller, content: content)
+        } else if #available(iOS 16.0, *) {
+            // iPadOS 16: applying .toolbar(_:for: .tabBar) on the
+            // NavigationStack root content causes severe layout corruption
+            // (navigation bar / list section header overlap) and the entire
+            // page becomes unresponsive. Fall back to NavigationStack
+            // without the container-level toolbar binding — destination
+            // views (VideoDetailView, SettingsView) still apply
+            // .toolbar(.hidden, for: .tabBar) directly via
+            // hidesTabBarOnAppear()'s iOS-16 branch, which is the
+            // pre-animation behavior (correct, just no slide animation).
+            NavigationStack {
+                content()
+            }
+        } else {
+            NavigationView {
+                content()
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+private struct ObservedNavigationStack<Content: View>: View {
+    @ObservedObject var controller: TabBarVisibilityController
+    let content: () -> Content
+
+    var body: some View {
+        let stack = NavigationStack {
+            content()
+                .toolbar(controller.visibility, for: .tabBar)
+        }
+
+        if #available(iOS 26.0, *) {
+            stack.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            stack
+        }
+    }
+}

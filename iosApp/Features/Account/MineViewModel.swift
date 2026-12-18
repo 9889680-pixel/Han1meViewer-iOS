@@ -1,0 +1,225 @@
+import Foundation
+import Han1meShared
+
+@MainActor
+final class MineViewModel: ObservableObject {
+    @Published private(set) var isLoggedIn = false
+    @Published private(set) var isCheckingLogin = false
+    @Published private(set) var profile = MineProfileSnapshot()
+    @Published private(set) var errorMessage: String?
+    /// True when a background login check determined the saved session is
+    /// no longer valid (expired) while we previously believed
+    /// the user was logged in. Drives the in-card "请重新登录" hint without
+    /// throwing the whole row back to the generic logged-out state.
+    @Published private(set) var needsReLogin = false
+
+    // Persistence keys — cache the last-known logged-in profile so the
+    // account card renders the real user immediately on launch (no flash
+    // of the "登录" placeholder) while the actual check runs in the
+    // background. Keys carry the site suffix: each site has its own
+    // account, so one site's cached profile must never seed another
+    // site's account card after a site switch. (The pre-multi-site
+    // unsuffixed keys are abandoned; the background check repopulates.)
+    private let siteRawValue = AppDomain.currentSite.rawValue
+    private var wasLoggedInKey: String { "mine_was_logged_in.\(siteRawValue)" }
+    private var usernameKey: String { "mine_cached_username.\(siteRawValue)" }
+    private var avatarUrlKey: String { "mine_cached_avatar_url.\(siteRawValue)" }
+
+    private let webLoginFeature: WebLoginFeature
+    private let homeFeature: HomeFeature
+    private var didLoadLoginState = false
+    private var sessionTask: Task<Void, Never>?
+    private var profileTask: Task<Void, Never>?
+    private var logoutTask: Task<Void, Never>?
+    private var requestGeneration = 0
+
+    init(webLoginFeature: WebLoginFeature, homeFeature: HomeFeature) {
+        self.webLoginFeature = webLoginFeature
+        self.homeFeature = homeFeature
+        // Seed from the persisted snapshot so the card shows the saved
+        // user straight away.
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: wasLoggedInKey) {
+            isLoggedIn = true
+            profile = MineProfileSnapshot(
+                username: defaults.string(forKey: usernameKey),
+                avatarUrl: defaults.string(forKey: avatarUrlKey)
+            )
+        }
+    }
+
+    deinit {
+        sessionTask?.cancel()
+        profileTask?.cancel()
+        logoutTask?.cancel()
+    }
+
+    func refreshLoginState(force: Bool = false) {
+        guard !isCheckingLogin else {
+            return
+        }
+        guard force || !didLoadLoginState else {
+            return
+        }
+
+        didLoadLoginState = true
+        // NOTE: isCheckingLogin only drives a small inline spinner now; the
+        // card keeps showing the cached login state underneath it.
+        isCheckingLogin = true
+        errorMessage = nil
+        sessionTask?.cancel()
+        profileTask?.cancel()
+        requestGeneration += 1
+        let generation = requestGeneration
+        sessionTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if generation == requestGeneration {
+                    isCheckingLogin = false
+                }
+            }
+            do {
+                let session = try await CloudflareRetryCenter.retryOnCloudflare {
+                    try await self.webLoginFeature.currentSessionSnapshot()
+                }
+                guard !Task.isCancelled, generation == requestGeneration else { return }
+                if session.isLoggedIn {
+                    isLoggedIn = true
+                    needsReLogin = false
+                    AppLogger.log("login check: logged in")
+                    if session.username != nil || session.avatarUrl != nil {
+                        profile = MineProfileSnapshot(
+                            username: session.username ?? profile.username,
+                            avatarUrl: session.avatarUrl ?? profile.avatarUrl
+                        )
+                        persistProfile()
+                    } else {
+                        await loadProfile(generation: generation)
+                    }
+                } else {
+                    // Session gone. If we previously thought we were logged
+                    // in, surface the in-card re-login hint instead of a
+                    // silent flip.
+                    let wasLoggedIn = isLoggedIn
+                    isLoggedIn = false
+                    profile = MineProfileSnapshot()
+                    needsReLogin = wasLoggedIn
+                    AppLogger.log("login check: not logged in (wasLoggedIn=\(wasLoggedIn))")
+                    clearPersistedProfile()
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, generation == requestGeneration else { return }
+                // A transient error leaves the last confirmed profile intact.
+                didLoadLoginState = false
+                errorMessage = ErrorMessage.userFriendly(error)
+            }
+        }
+    }
+
+    func cancelSessionRefresh() {
+        guard !CloudflareRetryCenter.hasPendingReads else { return }
+        if isCheckingLogin { didLoadLoginState = false }
+        sessionTask?.cancel()
+        profileTask?.cancel()
+    }
+
+    func markLoggedIn() {
+        didLoadLoginState = true
+        isLoggedIn = true
+        isCheckingLogin = false
+        needsReLogin = false
+        errorMessage = nil
+        sessionTask?.cancel()
+        sessionTask = nil
+        profileTask?.cancel()
+        requestGeneration += 1
+        let generation = requestGeneration
+        profileTask = Task { [weak self] in
+            await self?.loadProfile(generation: generation)
+        }
+    }
+
+    func logout(clearWebViewCookies: @escaping () async -> Void, onSuccess: @escaping () -> Void) {
+        guard !isCheckingLogin else {
+            return
+        }
+
+        isCheckingLogin = true
+        errorMessage = nil
+        sessionTask?.cancel()
+        profileTask?.cancel()
+        logoutTask?.cancel()
+        requestGeneration += 1
+        let generation = requestGeneration
+        logoutTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if generation == requestGeneration {
+                    isCheckingLogin = false
+                }
+            }
+            do {
+                _ = try await webLoginFeature.logout()
+                await clearWebViewCookies()
+                guard !Task.isCancelled else { return }
+                didLoadLoginState = true
+                isLoggedIn = false
+                needsReLogin = false
+                profile = MineProfileSnapshot()
+                clearPersistedProfile()
+                onSuccess()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                CloudflareChallengeCenter.requestChallengeIfNeeded(for: error)
+                errorMessage = ErrorMessage.userFriendly(error)
+            }
+        }
+    }
+
+    private func loadProfile(generation: Int) async {
+        do {
+            let home = try await CloudflareRetryCenter.retryOnCloudflare {
+                try await self.homeFeature.loadHome()
+            }
+            guard !Task.isCancelled, generation == requestGeneration else { return }
+            profile = MineProfileSnapshot(
+                username: home.username,
+                avatarUrl: home.avatarUrl
+            )
+            persistProfile()
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, generation == requestGeneration else { return }
+            errorMessage = ErrorMessage.userFriendly(error)
+        }
+    }
+
+    private func persistProfile() {
+        let defaults = UserDefaults.standard
+        defaults.set(isLoggedIn, forKey: wasLoggedInKey)
+        defaults.set(profile.username, forKey: usernameKey)
+        defaults.set(profile.avatarUrl, forKey: avatarUrlKey)
+    }
+
+    private func clearPersistedProfile() {
+        let defaults = UserDefaults.standard
+        defaults.set(false, forKey: wasLoggedInKey)
+        defaults.removeObject(forKey: usernameKey)
+        defaults.removeObject(forKey: avatarUrlKey)
+    }
+}
+
+struct MineProfileSnapshot {
+    let username: String?
+    let avatarUrl: String?
+
+    init(username: String? = nil, avatarUrl: String? = nil) {
+        self.username = username
+        self.avatarUrl = avatarUrl
+    }
+}

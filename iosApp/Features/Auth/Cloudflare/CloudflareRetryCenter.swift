@@ -1,0 +1,110 @@
+import Foundation
+
+struct CloudflareChallengeFailure: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
+private final class TimeoutFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+}
+
+@MainActor
+enum CloudflareRetryCenter {
+    private static var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    static var hasPendingReads: Bool { !waiters.isEmpty }
+
+    private static func waitForResolution(url: URL) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let needsPresentation = waiters.isEmpty
+                waiters[id] = continuation
+                if needsPresentation {
+                    CloudflareChallengeCenter.requestChallenge(url: url)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                waiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    static func signalResolved() {
+        finishWaiters(with: .success(()))
+    }
+
+    static func signalFailed(reason: String) {
+        finishWaiters(with: .failure(CloudflareChallengeFailure(reason: reason)))
+    }
+
+    private static func finishWaiters(with result: Result<Void, Error>) {
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending.values {
+            continuation.resume(with: result)
+        }
+    }
+
+    static func retryOnCloudflare<T>(
+        challengeURL: URL? = nil,
+        block: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        do {
+            return try await block()
+        } catch {
+            try Task.checkCancellation()
+            guard DomainErrorCode.isCloudflare(error),
+                  let url = challengeURL ?? URL(string: AppDomain.cloudflareChallengeURL) else { throw error }
+            try await waitForResolution(url: url)
+        }
+
+        try Task.checkCancellation()
+        // Bound the post-verification retry: a still-blocked site can
+        // otherwise leave the caller spinning through several 30s
+        // request timeouts. On timeout (or another block) the error
+        // propagates so the UI lands back on its error state with
+        // the verify button, instead of loading forever.
+        let timedOut = TimeoutFlag()
+        let retryTask = Task { @MainActor in try await block() }
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            timedOut.set()
+            retryTask.cancel()
+        }
+        do {
+            let result = try await retryTask.value
+            timeoutTask.cancel()
+            return result
+        } catch {
+            timeoutTask.cancel()
+            if timedOut.isSet {
+                throw CloudflareChallengeFailure(
+                    reason: String(localized: "验证后仍无法加载，请重试或重新完成浏览器验证。")
+                )
+            }
+            throw error
+        }
+    }
+}
