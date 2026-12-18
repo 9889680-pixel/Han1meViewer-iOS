@@ -1,0 +1,33 @@
+workflows:
+  multisite-unsigned-ipa:
+    name: MultiSite unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      java: 17
+    scripts:
+      - name: Install XcodeGen and Metal toolchain
+        script: |
+          brew install xcodegen || true
+          xcodebuild -downloadComponent MetalToolchain || true
+      - name: Generate project
+        script: |
+          bash scripts/generate_app_icon.sh
+          xcodegen generate
+      - name: Build unsigned IPA
+        script: |
+          set -e
+          xcodebuild -project Han1meViewer.xcodeproj -scheme Han1meViewer \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App: $APP_PATH"
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          cd dist && zip -qry MultiSiteViewer-unsigned.ipa Payload && cd ..
+          ls -lh dist/MultiSiteViewer-unsigned.ipa
+    artifacts:
+      - dist/*.ipa
