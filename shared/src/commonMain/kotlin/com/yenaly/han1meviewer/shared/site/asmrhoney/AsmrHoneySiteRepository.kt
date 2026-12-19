@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -115,13 +116,19 @@ class AsmrHoneySiteRepository(
         // Latest rail from the small first page; every other
         // section is a lazy entry the UI loads on scroll (the
         // full index is ~3 MB, not a home-page fetch).
+        // Bounded: the two sequential fetches otherwise stack the
+        // client's 30s timeout twice before entry sections render.
         val latest = runCatching {
-            val root = fetchJson("$baseUrl/data/clips-page-1.json")
-            withContext(Dispatchers.Default) {
-                root.clips().mapNotNull { parseClip(it) }
-            }
+            withTimeoutOrNull(HOME_FETCH_TIMEOUT_MILLIS) {
+                val root = fetchJson("$baseUrl/data/clips-page-1.json")
+                withContext(Dispatchers.Default) {
+                    root.clips().mapNotNull { parseClip(it) }
+                }
+            } ?: emptyList()
         }.getOrDefault(emptyList())
-        val creators = runCatching { loadCreators() }.getOrDefault(emptyMap())
+        val creators = runCatching {
+            withTimeoutOrNull(HOME_FETCH_TIMEOUT_MILLIS) { loadCreators() } ?: emptyMap()
+        }.getOrDefault(emptyMap())
         val sections = mutableListOf<HomeSection>()
         sections += HomeSection(
             key = "最新发布|$GENRE_LATEST",
@@ -573,6 +580,7 @@ class AsmrHoneySiteRepository(
         private const val PAGE_SIZE = 24
         private const val SECTION_SIZE = 18
         private const val MAX_RELATED = 18
+        private const val HOME_FETCH_TIMEOUT_MILLIS = 15_000L
         private const val CACHE_TTL_MILLIS = 10 * 60 * 1000L
 
         /** Trigger categories from triggers.json, site order. */

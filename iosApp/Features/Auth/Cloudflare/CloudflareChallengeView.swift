@@ -13,6 +13,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
     private weak var presentedHost: UIViewController?
     private var isPresenting = false
     private var retryWorkItem: DispatchWorkItem?
+    private var presentationStartedAt: Date?
 
     func present(url: URL, cloudflareFeature: CloudflareFeature) {
         if isPresenting {
@@ -20,8 +21,18 @@ private final class CloudflareTopMostPresenter: ObservableObject {
             // the new waiter resolves with that sheet. But a stuck
             // flag with no host and no pending retry would wedge
             // every later waiter forever — the caller spins with
-            // no sheet and no error — so recover and present.
-            guard presentedHost == nil, retryWorkItem == nil else { return }
+            // no sheet and no error — so recover and present. Same
+            // for a host that was handed to present() but never
+            // actually appeared (presenting VC was mid-teardown
+            // during a site-switch tree rebuild): after a grace
+            // period with no presenting controller, reset.
+            let hostNeverAppeared = presentedHost != nil
+                && presentedHost?.presentingViewController == nil
+                && presentedHost?.isBeingPresented == false
+                && (presentationStartedAt.map { Date().timeIntervalSince($0) > 2 } ?? false)
+            guard (presentedHost == nil && retryWorkItem == nil) || hostNeverAppeared else { return }
+            presentedHost = nil
+            presentationStartedAt = nil
             isPresenting = false
         }
         guard presentedHost == nil else { return }
@@ -72,6 +83,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         let host = UIHostingController(rootView: view)
         host.modalPresentationStyle = .fullScreen
         presentedHost = host
+        presentationStartedAt = Date()
         topVC.present(host, animated: true)
     }
 
@@ -96,6 +108,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         retryWorkItem?.cancel()
         retryWorkItem = nil
         presentedHost = nil
+        presentationStartedAt = nil
         isPresenting = false
         switch outcome {
         case .resolved:

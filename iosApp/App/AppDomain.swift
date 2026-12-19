@@ -246,6 +246,83 @@ enum AppDomain {
         NotificationCenter.default.post(name: siteChangedNotification, object: nil)
     }
 
+    /// 外观 → 切站确认. Default off: picking a site switches
+    /// immediately; on: the three switch entries (home menu,
+    /// 我的 → 来源， 网络 → 站点） show the confirm alert first.
+    /// Domain / custom-mirror safety confirms are unaffected.
+    static let siteSwitchConfirmationKey = "site_switch_confirmation"
+
+    static var siteSwitchConfirmationEnabled: Bool {
+        UserDefaults.standard.bool(forKey: siteSwitchConfirmationKey)
+    }
+
+    // MARK: - Launch fallback (never boot into a dead site)
+    //
+    // applySite persists the new site before its home has loaded, so
+    // a site whose home hangs or fails would otherwise be re-entered
+    // on every launch (white screen, restart, white screen). Two
+    // guards: a launch marker that only clears once the launch
+    // site's home succeeds or fails cleanly — if the previous
+    // launch died (freeze / force-quit) while that site was still
+    // loading, this launch starts on the fallback site instead —
+    // and HomeViewModel auto-falling back when the launch site's
+    // first home load fails with nothing cached to show.
+
+    private static let lastSuccessfulSiteKey = "last_successful_site"
+    private static let launchHomePendingSiteKey = "launch_home_pending_site"
+    private static var didResolveLaunchSite = false
+
+    /// Site to build the first environment for. First call per
+    /// process resolves the previous launch's marker; later calls
+    /// (site switches) just return the current site.
+    static func resolveLaunchSite() -> AppSite {
+        guard !didResolveLaunchSite else { return currentSite }
+        didResolveLaunchSite = true
+        let defaults = UserDefaults.standard
+        var site = currentSite
+        if defaults.string(forKey: launchHomePendingSiteKey) == site.rawValue,
+           let fallback = fallbackSite(excluding: site) {
+            // Previous launch never got this site's home up.
+            site = fallback
+            defaults.set(site.rawValue, forKey: currentSiteKey)
+        }
+        defaults.set(site.rawValue, forKey: launchHomePendingSiteKey)
+        defaults.synchronize()
+        return site
+    }
+
+    /// A site known to work: the last one whose home loaded, else
+    /// Hanime1. Nil only when the excluded site is Hanime1 and no
+    /// other site has ever loaded (nothing safer to fall back to).
+    static func fallbackSite(excluding site: AppSite) -> AppSite? {
+        if let raw = UserDefaults.standard.string(forKey: lastSuccessfulSiteKey),
+           let last = AppSite(rawValue: raw), last != site {
+            return last
+        }
+        return site == .hanime1 ? nil : .hanime1
+    }
+
+    /// Home rendered for `site` (fresh load or cached snapshot):
+    /// remember it as the known-good fallback and clear the launch
+    /// marker so the next launch trusts the current site again.
+    static func markSiteHomeLoaded(_ site: AppSite) {
+        let defaults = UserDefaults.standard
+        defaults.set(site.rawValue, forKey: lastSuccessfulSiteKey)
+        if defaults.string(forKey: launchHomePendingSiteKey) == site.rawValue {
+            defaults.removeObject(forKey: launchHomePendingSiteKey)
+        }
+    }
+
+    /// Home failed cleanly (error state reached, not a freeze):
+    /// clear the launch marker so a manual retry / next launch is
+    /// not treated as a dead-site boot.
+    static func clearLaunchHomePending(for site: AppSite) {
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: launchHomePendingSiteKey) == site.rawValue {
+            defaults.removeObject(forKey: launchHomePendingSiteKey)
+        }
+    }
+
     static var options: [(host: String, url: String, suffix: LocalizedStringKey)] {
         currentSite.domainOptions
     }

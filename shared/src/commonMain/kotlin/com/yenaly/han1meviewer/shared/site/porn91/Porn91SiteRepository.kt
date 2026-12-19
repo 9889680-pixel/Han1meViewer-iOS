@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 
 /**
@@ -115,8 +116,20 @@ class Porn91SiteRepository(
                     )
                 }
             }
+        // Per-rail bound (same as Jable/MissAV/AVToday): a hanging
+        // domain must drop its rail, not hold home on the client's
+        // full 30s request timeout.
         val results = supervisorScope {
-            jobs.map { job -> async { runCatching { job() } } }.map { it.await() }
+            jobs.map { job ->
+                async {
+                    runCatching {
+                        withTimeoutOrNull(HOME_SECTION_TIMEOUT_MILLIS) { job() }
+                            ?: throw DomainException(
+                                DomainError.Network("91Porn 首页栏目加载超时。")
+                            )
+                    }
+                }
+            }.map { it.await() }
         }
         val sections = results.mapNotNull { it.getOrNull() }.filter { it.items.isNotEmpty() }
         if (sections.isEmpty()) {
@@ -174,7 +187,9 @@ class Porn91SiteRepository(
         cachedCategoryOrder?.let { cached ->
             if (now - cachedCategoryOrderAt < CATEGORY_ORDER_TTL_MILLIS) return cached
         }
-        val html = runCatching { fetch("/index.php") }.getOrNull()
+        val html = runCatching {
+            withTimeoutOrNull(CATEGORY_ORDER_TIMEOUT_MILLIS) { fetch("/index.php") }
+        }.getOrNull()
         val scraped = html?.let {
             scrapedLinkOrder(it, CATEGORIES) { category ->
                 when (category.id) {
@@ -918,6 +933,8 @@ class Porn91SiteRepository(
 
         private const val PAGE_SIZE = 24
         private const val MAX_SECTION_ITEMS = 18
+        private const val HOME_SECTION_TIMEOUT_MILLIS = 15_000L
+        private const val CATEGORY_ORDER_TIMEOUT_MILLIS = 10_000L
         private const val CATEGORY_ORDER_TTL_MILLIS = 10 * 60 * 1000L
         private const val MAX_RELATED = 12
 

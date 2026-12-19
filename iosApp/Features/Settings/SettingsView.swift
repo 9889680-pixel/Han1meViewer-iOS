@@ -113,8 +113,15 @@ struct SettingsView: View {
             }
             .onValueChange(of: selectedSite) { newSite in
                 guard newSite != AppDomain.currentSite else { return }
-                pendingSiteChange = .site(newSite)
-                showDomainSwitchConfirm = true
+                // Site picker switches immediately unless
+                // 外观 → 切站确认 is on. Domain / custom-mirror
+                // changes below always keep their safety confirm.
+                if AppDomain.siteSwitchConfirmationEnabled {
+                    pendingSiteChange = .site(newSite)
+                    showDomainSwitchConfirm = true
+                } else {
+                    AppDomain.applySite(newSite)
+                }
             }
 
             Picker("站点域名", selection: $selectedDomain) {

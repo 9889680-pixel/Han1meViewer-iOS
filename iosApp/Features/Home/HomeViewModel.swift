@@ -5,6 +5,49 @@ import Nuke
 
 private struct HomeLoadTimeout: Error {}
 
+private struct HomeLoadEmpty: LocalizedError {
+    var errorDescription: String? { "首页没有返回任何栏目，请重试或切换站点。" }
+}
+
+/// Resume-once race box: the first of work / timeout / cancellation
+/// wins and the caller proceeds immediately. Unlike a task group —
+/// which waits for every child even after cancelling, so a load
+/// that ignores cancellation (stalled Kotlin/Ktor request, parked
+/// Cloudflare waiter) held the home on its loading state past the
+/// timeout indefinitely — a hung child here is simply abandoned
+/// (its late result is dropped by the generation guard).
+final class AsyncRaceBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var result: Result<T, Error>?
+
+    func resume(with result: Result<T, Error>) {
+        lock.lock()
+        if self.result != nil {
+            lock.unlock()
+            return
+        }
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+
+    func value() async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            if let result {
+                lock.unlock()
+                continuation.resume(with: result)
+            } else {
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
+    }
+}
+
 @MainActor
 final class HomeViewModel: ObservableObject {
     enum State {
@@ -22,21 +65,35 @@ final class HomeViewModel: ObservableObject {
 
     private let homeFeature: HomeFeature
     private let site: AppSite
+    /// True only for the site the app launched into: if its first
+    /// home load fails with no cached snapshot to show, fall back
+    /// to a known-good site instead of booting into a dead home.
+    /// A manual switch never auto-falls-back; it shows the error
+    /// state with retry / switch entries.
+    private let isLaunchSite: Bool
+    private var didLaunchFallback = false
     private let imagePrefetcher = ImagePrefetcher(destination: .memoryCache)
     private var loadTask: Task<Void, Never>?
     private var trailerTask: Task<Void, Never>?
     private var loadGeneration = 0
     private var didStartInitialRefresh = false
 
-    init(homeFeature: HomeFeature, site: AppSite = AppDomain.currentSite) {
+    init(
+        homeFeature: HomeFeature,
+        site: AppSite = AppDomain.currentSite,
+        isLaunchSite: Bool = false
+    ) {
         self.homeFeature = homeFeature
         self.site = site
+        self.isLaunchSite = isLaunchSite
         // Snapshot-first: a cached home (kept alive for recent sites,
         // persisted for the rest) renders immediately on site switch;
         // loadIfNeeded then refreshes it in the background instead of
         // parking the switch on a spinner.
-        if let cached = HomeSnapshotCache.shared.snapshot(for: site) {
+        if let cached = HomeSnapshotCache.shared.snapshot(for: site),
+           !cached.sections.isEmpty {
             state = .loaded(cached)
+            AppDomain.markSiteHomeLoaded(site)
         }
     }
 
@@ -92,31 +149,60 @@ final class HomeViewModel: ObservableObject {
         return loadGeneration
     }
 
+    /// Overall home-load bound. Per-request timeouts do not cover
+    /// domain/token rotation or a stalled Cloudflare retry, so the
+    /// load races this deadline and lands on loaded or failed —
+    /// never an endless spinner. While a Cloudflare verification
+    /// sheet is up the deadline stretches (the user is actively
+    /// unblocking the load), capped so a parked waiter still ends.
+    private static let loadTimeoutSeconds: UInt64 = 60
+    private static let loadTimeoutCapSeconds: UInt64 = 180
+
+    private func loadHomeWithTimeout() async throws -> HomeFeedSnapshot {
+        let homeFeature = self.homeFeature
+        let box = AsyncRaceBox<HomeFeedSnapshot>()
+        let work = Task { @MainActor in
+            do {
+                let snapshot = try await CloudflareRetryCenter.retryOnCloudflare {
+                    try await homeFeature.loadHome()
+                }
+                box.resume(with: .success(snapshot))
+            } catch {
+                box.resume(with: .failure(error))
+            }
+        }
+        let timer = Task {
+            var waited: UInt64 = 0
+            while waited < Self.loadTimeoutSeconds
+                || (waited < Self.loadTimeoutCapSeconds
+                    && CloudflareRetryCenter.hasPendingReads) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                waited += 1
+            }
+            box.resume(with: .failure(HomeLoadTimeout()))
+            work.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await box.value()
+        } onCancel: {
+            work.cancel()
+            box.resume(with: .failure(CancellationError()))
+        }
+    }
+
     private func loadHome(generation: Int) async {
         do {
-            // Bounded overall: a retry must land on loaded or
-            // failed, never spin forever behind a hung request
-            // (per-request timeouts do not cover domain rotation
-            // or a stalled Cloudflare retry).
-            let snapshot = try await withThrowingTaskGroup(of: HomeFeedSnapshot.self) { group in
-                group.addTask {
-                    try await CloudflareRetryCenter.retryOnCloudflare {
-                        try await self.homeFeature.loadHome()
-                    }
-                }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: 60_000_000_000)
-                    throw HomeLoadTimeout()
-                }
-                guard let first = try await group.next() else {
-                    throw HomeLoadTimeout()
-                }
-                group.cancelAll()
-                return first
-            }
+            let snapshot = try await loadHomeWithTimeout()
             guard !Task.isCancelled, generation == loadGeneration else { return }
             let home = HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1)
+            // An empty home is a parse/rotation failure, not a page:
+            // surface the error state instead of a blank loaded
+            // scroll view, and never cache it as a snapshot.
+            guard !home.sections.isEmpty else { throw HomeLoadEmpty() }
             HomeSnapshotCache.shared.store(home, for: site)
+            AppDomain.markSiteHomeLoaded(site)
             loadCount += 1
             state = .loaded(home)
             prefetchInitialCovers(for: home)
@@ -136,18 +222,39 @@ final class HomeViewModel: ObservableObject {
         } catch is HomeLoadTimeout {
             guard generation == loadGeneration else { return }
             if case .loaded = state { return }
-            state = .failed(message: "首页加载超时，请重试。", isIPBlocked: false)
+            if launchFallbackIfNeeded() { return }
+            AppDomain.clearLaunchHomePending(for: site)
+            state = .failed(message: "首页加载超时，请重试或切换站点。", isIPBlocked: false)
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
             // Background refresh failure keeps the cached home; only
             // a load with nothing on screen surfaces the error (and
             // the Cloudflare verification entry that comes with it).
             if case .loaded = state { return }
+            if launchFallbackIfNeeded() { return }
+            AppDomain.clearLaunchHomePending(for: site)
             state = .failed(
                 message: ErrorMessage.userFriendly(error),
                 isIPBlocked: DomainErrorCode.isIPBlocked(error)
             )
         }
+    }
+
+    /// Launch site's first home load failed with nothing cached:
+    /// switch once to a known-good site rather than leaving the
+    /// app on a dead home every launch. The fallback load is a
+    /// manual-switch load (isLaunchSite false there), so if it
+    /// also fails it shows its error state instead of ping-ponging.
+    private func launchFallbackIfNeeded() -> Bool {
+        guard isLaunchSite, !didLaunchFallback,
+              AppDomain.currentSite == site,
+              let fallback = AppDomain.fallbackSite(excluding: site) else {
+            return false
+        }
+        didLaunchFallback = true
+        AppDomain.clearLaunchHomePending(for: site)
+        AppDomain.applySite(fallback)
+        return true
     }
 
     private static let trailerKey = "newAnimeTrailer"
@@ -250,8 +357,12 @@ struct HomeSectionRow: Identifiable, Equatable, Codable {
     init?(_ snapshot: HomeSectionSnapshot, isAVSite: Bool = AppDomain.isAVSite) {
         key = snapshot.key
         title = Self.localizedTitle(for: snapshot.key, isAVSite: isAVSite)
+        // Dedupe by video code: duplicate Identifiable ids in a
+        // ForEach rail are undefined SwiftUI behaviour.
+        var seenCodes = Set<String>()
         videos = (0..<Int(snapshot.videoCount())).compactMap { index in
-            guard let video = snapshot.videoAt(index: Int32(index)) else { return nil }
+            guard let video = snapshot.videoAt(index: Int32(index)),
+                  seenCodes.insert(video.videoCode).inserted else { return nil }
             return HomeVideoRow(
                 videoCode: video.videoCode,
                 title: video.title,
@@ -388,13 +499,40 @@ final class HomeSnapshotCache: @unchecked Sendable {
         return Date().timeIntervalSince(entry.storedAt) < Self.freshInterval
     }
 
+    /// Persisted snapshots are decoded synchronously on the main
+    /// actor at home creation, so a corrupt or bloated entry must
+    /// never be decoded (or re-decoded every launch): oversized
+    /// data is dropped unread, and a decoded entry that fails
+    /// structural sanity is evicted instead of rendering.
+    private static let maxPersistedBytes = 2 * 1024 * 1024
+    private static let maxSections = 256
+    private static let maxVideos = 8192
+    private static let maxAge: TimeInterval = 30 * 24 * 60 * 60
+
+    private func isSane(_ entry: Entry) -> Bool {
+        let age = Date().timeIntervalSince(entry.storedAt)
+        guard age >= -60, age <= Self.maxAge else { return false }
+        let sections = entry.snapshot.sections
+        guard !sections.isEmpty, sections.count <= Self.maxSections else { return false }
+        var keys = Set<String>()
+        var videoCount = 0
+        for section in sections {
+            guard keys.insert(section.key).inserted else { return false }
+            videoCount += section.videos.count
+            guard videoCount <= Self.maxVideos else { return false }
+        }
+        return true
+    }
+
     func store(_ snapshot: HomeScreenSnapshot, for site: AppSite) {
+        guard !snapshot.sections.isEmpty else { return }
         let entry = Entry(storedAt: Date(), snapshot: snapshot)
         lock.lock()
         memory[site] = entry
         touchLocked(site)
         lock.unlock()
-        if let data = try? JSONEncoder().encode(entry) {
+        if let data = try? JSONEncoder().encode(entry),
+           data.count <= Self.maxPersistedBytes {
             UserDefaults.standard.set(data, forKey: defaultsKey(for: site))
         }
     }
@@ -407,8 +545,17 @@ final class HomeSnapshotCache: @unchecked Sendable {
             return cached
         }
         lock.unlock()
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey(for: site)),
-              let decoded = try? JSONDecoder().decode(Entry.self, from: data) else {
+        let key = defaultsKey(for: site)
+        guard let data = UserDefaults.standard.data(forKey: key) else {
+            return nil
+        }
+        guard data.count <= Self.maxPersistedBytes,
+              let decoded = try? JSONDecoder().decode(Entry.self, from: data),
+              isSane(decoded) else {
+            // Bad snapshot: evict it so no later launch decodes it
+            // again; the home simply loads fresh (or fails cleanly
+            // into the error state / launch fallback).
+            UserDefaults.standard.removeObject(forKey: key)
             return nil
         }
         lock.lock()

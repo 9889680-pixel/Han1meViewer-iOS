@@ -37,6 +37,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -93,14 +94,20 @@ class PornhubSiteRepository(
         // Batched: six rails at once (on top of the options scrape)
         // trips Pornhub rate limiting on device and the rails come
         // back empty; three at a time stays under it.
+        // Per-rail bound: batches are sequential, so unbounded
+        // rails stacked the client's 30s timeout per batch.
         val results = mutableListOf<Result<List<HanimeInfo>>>()
         for (batch in fetched.chunked(3)) {
             results += coroutineScope {
                 batch.map { section ->
                     async {
                         runCatching {
-                            val html = fetchText(section.path, section.params, requireSession = requireSession)
-                            withContext(Dispatchers.Default) { parseCards(html) }
+                            withTimeoutOrNull(HOME_SECTION_TIMEOUT_MILLIS) {
+                                val html = fetchText(section.path, section.params, requireSession = requireSession)
+                                withContext(Dispatchers.Default) { parseCards(html) }
+                            } ?: throw DomainException(
+                                DomainError.Network("Pornhub 首页栏目加载超时。")
+                            )
                         }
                     }
                 }.awaitAll()
@@ -187,7 +194,9 @@ class PornhubSiteRepository(
             if (now - cachedHomeOptionsAt < CATEGORY_ORDER_TTL_MILLIS) return cached
         }
         val table = homeSectionOptions()
-        val html = runCatching { fetchText("/") }.getOrNull()
+        val html = runCatching {
+            withTimeoutOrNull(CATEGORY_ORDER_TIMEOUT_MILLIS) { fetchText("/") }
+        }.getOrNull()
         val scraped = html?.let {
             scrapedLinkOrder(it, table) { option ->
                 val genre = option.value.substringAfterLast('|')
@@ -750,6 +759,8 @@ class PornhubSiteRepository(
 
     private companion object {
         const val HOME_SECTION_ITEMS = 24
+        private const val HOME_SECTION_TIMEOUT_MILLIS = 15_000L
+        private const val CATEGORY_ORDER_TIMEOUT_MILLIS = 10_000L
         private const val CATEGORY_ORDER_TTL_MILLIS = 10 * 60 * 1000L
 
         private val HOME_FETCHED = listOf(

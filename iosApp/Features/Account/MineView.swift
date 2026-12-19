@@ -84,9 +84,10 @@ struct MineView: View {
                     } label: {
                         MineMenuRow(title: "外观", systemImage: "circle.lefthalf.filled")
                     }
-                    // Copy of the network page site switcher: same picker,
-                    // same confirm alert, same applySite path. The network
-                    // page row stays as well.
+                    // Copy of the network page site switcher: same
+                    // picker, same applySite path. Switches
+                    // immediately unless 外观 → 切站确认 is on.
+                    // The network page row stays as well.
                     Picker(selection: $selectedSite) {
                         ForEach(AppSite.allCases) { site in
                             Text(verbatim: site.displayName).tag(site)
@@ -97,7 +98,11 @@ struct MineView: View {
                     }
                     .onValueChange(of: selectedSite) { newSite in
                         guard newSite != AppDomain.currentSite else { return }
-                        activeAlert = .confirmSiteSwitch(newSite)
+                        if AppDomain.siteSwitchConfirmationEnabled {
+                            activeAlert = .confirmSiteSwitch(newSite)
+                        } else {
+                            AppDomain.applySite(newSite)
+                        }
                     }
                     NavigationLink {
                         LocalLibraryView(

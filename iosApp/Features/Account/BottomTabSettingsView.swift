@@ -21,6 +21,7 @@ struct AppearanceSettingsView: View {
     // card overlays reading them via @AppStorage update live.
     @AppStorage("show_played_indicator") private var showPlayedIndicator = true
     @AppStorage("show_bottom_progress") private var showBottomProgress = true
+    @AppStorage(AppDomain.siteSwitchConfirmationKey) private var siteSwitchConfirmation = false
     @State private var editMode: EditMode = .active
     @State private var showHomeSectionOrder = false
 
@@ -42,6 +43,7 @@ struct AppearanceSettingsView: View {
             Section {
                 Toggle("显示已看标记", isOn: $showPlayedIndicator)
                 Toggle("底部进度条", isOn: $showBottomProgress)
+                Toggle("切站确认", isOn: $siteSwitchConfirmation)
 
                 // Button + navigationDestination, not NavigationLink: this
                 // list runs with editMode always active for the bottom-tab

@@ -28,8 +28,25 @@ enum CloudflareRetryCenter {
 
     static var hasPendingReads: Bool { !waiters.isEmpty }
 
+    /// A waiter must never park its caller forever: if the sheet
+    /// fails to present, is dismissed without signalling, or the
+    /// user walks away, the wait fails after this bound and the
+    /// caller lands on its error state (verify button / retry)
+    /// instead of spinning behind a sheet that is not there.
+    private static let waitTimeoutSeconds: UInt64 = 120
+
     private static func waitForResolution(url: URL) async throws {
         let id = UUID()
+        let timeoutTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: waitTimeoutSeconds * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            waiters.removeValue(forKey: id)?.resume(
+                throwing: CloudflareChallengeFailure(
+                    reason: String(localized: "Cloudflare 验证超时，请重试。")
+                )
+            )
+        }
+        defer { timeoutTask.cancel() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 guard !Task.isCancelled else {

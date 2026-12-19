@@ -21,8 +21,15 @@ struct Han1meViewerApp: App {
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
 
     private static func makeEnvironment() -> SharedAppEnvironment {
-        SiteEnvironmentCache.shared.environment(for: AppDomain.currentSite)
+        // First call resolves the launch site (dead-site boot
+        // fallback); site switches return the current site.
+        SiteEnvironmentCache.shared.environment(for: AppDomain.resolveLaunchSite())
     }
+
+    /// True until the first site switch: the launch site's home
+    /// failure auto-falls-back to a known-good site, a manually
+    /// switched-to site shows its error state instead.
+    @State private var isLaunchSite = true
 
     /// Idle prefetch of the other sites' homes into the snapshot
     /// cache, so switching lands on rendered content. One site at a
@@ -41,16 +48,46 @@ struct Han1meViewerApp: App {
                 if Task.isCancelled { return }
                 if HomeSnapshotCache.shared.isFresh(for: site) { continue }
                 let environment = SiteEnvironmentCache.shared.prefetchEnvironment(for: site)
-                if let snapshot = try? await environment.homeFeature().loadHome() {
-                    HomeSnapshotCache.shared.store(
-                        HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1),
-                        for: site
-                    )
+                // Bounded per site: one hung site must not stall
+                // prefetch for the rest (or hold its environment /
+                // database connections open indefinitely).
+                if let snapshot = try? await Self.loadHomeForPrefetch(environment) {
+                    let home = HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1)
+                    if !home.sections.isEmpty {
+                        HomeSnapshotCache.shared.store(home, for: site)
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
     }
+
+    private static func loadHomeForPrefetch(
+        _ environment: SharedAppEnvironment
+    ) async throws -> HomeFeedSnapshot {
+        let box = AsyncRaceBox<HomeFeedSnapshot>()
+        let work = Task {
+            do {
+                box.resume(with: .success(try await environment.homeFeature().loadHome()))
+            } catch {
+                box.resume(with: .failure(error))
+            }
+        }
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            if Task.isCancelled { return }
+            box.resume(with: .failure(CancellationError()))
+            work.cancel()
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await box.value()
+        } onCancel: {
+            work.cancel()
+            box.resume(with: .failure(CancellationError()))
+        }
+    }
+
     @StateObject private var homeTabBarVisibility = TabBarVisibilityController()
     @StateObject private var mineTabBarVisibility = TabBarVisibilityController()
     @StateObject private var searchTabBarVisibility = TabBarVisibilityController()
@@ -128,7 +165,7 @@ struct Han1meViewerApp: App {
     private func tabContent(_ tab: BottomTab) -> some View {
         switch tab {
         case .home:
-            HomeView(environment: sharedEnvironment)
+            HomeView(environment: sharedEnvironment, isLaunchSite: isLaunchSite)
         case .mine:
             MineView(environment: sharedEnvironment)
         case .search:
@@ -194,6 +231,7 @@ struct Han1meViewerApp: App {
                     deepLinkedVideo = nil
                     searchState.launchRequest = nil
                     selectedTab = .home
+                    isLaunchSite = false
                     sharedEnvironment = Self.makeEnvironment()
                     siteGeneration = UUID()
                     DownloadManager.shared.configure(environment: sharedEnvironment)

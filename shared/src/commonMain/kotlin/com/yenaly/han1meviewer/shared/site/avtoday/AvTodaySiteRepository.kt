@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -87,19 +88,30 @@ class AvTodaySiteRepository(
         client ?: createHan1meHttpClient(saveCookies = cookieBridge::saveResponseCookies)
 
     override suspend fun home(requireSession: Boolean): HomePage {
+        // Per-rail bound, same shape as Jable/MissAV: this site was
+        // the odd one out relying on the shared client's 30s
+        // request timeout, so a hanging/blocked domain left the
+        // home spinning (white) far longer than every other site
+        // before the error state could surface. A timed-out rail
+        // is dropped; all rails failing rethrows the first error.
         val rails = CATEGORIES.filter { it.id in HOME_CATEGORY_IDS }
         val results = supervisorScope {
             rails.map { category ->
                 async {
                     runCatching {
-                        val html = fetch(category.path, requireSession = requireSession)
-                        val items = withContext(Dispatchers.Default) {
-                            parseCards(Ksoup.parse(html, baseUrl), genre = category.id)
+                        val section = withTimeoutOrNull(HOME_SECTION_TIMEOUT_MILLIS) {
+                            val html = fetch(category.path, requireSession = requireSession)
+                            val items = withContext(Dispatchers.Default) {
+                                parseCards(Ksoup.parse(html, baseUrl), genre = category.id)
+                            }
+                            HomeSection(
+                                key = "${category.title}|${category.id}",
+                                title = category.title,
+                                items = items.take(MAX_SECTION_ITEMS),
+                            )
                         }
-                        HomeSection(
-                            key = "${category.title}|${category.id}",
-                            title = category.title,
-                            items = items.take(MAX_SECTION_ITEMS),
+                        section ?: throw DomainException(
+                            DomainError.Network("AVToday 首页栏目加载超时。")
                         )
                     }
                 }
@@ -456,6 +468,7 @@ class AvTodaySiteRepository(
             SiteDomainOption(url = DEFAULT_BASE_URL, label = "主域名"),
         )
 
+        private const val HOME_SECTION_TIMEOUT_MILLIS = 15_000L
         private const val MAX_SECTION_ITEMS = 18
         private const val MAX_RELATED = 18
         private const val MAX_TAGS = 20

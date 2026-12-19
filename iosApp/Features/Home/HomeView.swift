@@ -28,10 +28,14 @@ struct HomeView: View {
     /// when scrolling into view on iPad.
     @State private var viewportWidth: CGFloat = 0
 
-    init(environment: SharedAppEnvironment) {
+    init(environment: SharedAppEnvironment, isLaunchSite: Bool = false) {
         self.videoFeature = environment.videoFeature()
         self.commentFeature = environment.commentFeature()
-        _viewModel = StateObject(wrappedValue: HomeViewModel(homeFeature: environment.homeFeature(), site: AppDomain.currentSite))
+        _viewModel = StateObject(wrappedValue: HomeViewModel(
+            homeFeature: environment.homeFeature(),
+            site: AppDomain.currentSite,
+            isLaunchSite: isLaunchSite
+        ))
     }
 
     var body: some View {
@@ -92,13 +96,28 @@ struct HomeView: View {
     private var content: some View {
         switch viewModel.state {
         case .idle, .loading:
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .topTrailing) {
-                    HomeSiteSwitchButton()
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                }
+            // Named loading state, not a bare spinner on white:
+            // a slow or hung site must read as "loading X" with a
+            // visible escape (top-right switch menu), never as a
+            // frozen blank page.
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在加载 \(AppDomain.currentSite.displayName)…")
+                    .font(.headline)
+                Text("长时间无响应时，可点右上角切换到其他站点。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                HomeSiteSwitchButton(showsTitle: true)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
+            .overlay(alignment: .topTrailing) {
+                HomeSiteSwitchButton()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+            }
         case .failed(let message, let isIPBlocked):
             GeometryReader { proxy in
                 ScrollView {
@@ -122,6 +141,7 @@ struct HomeView: View {
                         viewModel.load()
                     }
                     .buttonStyle(.borderedProminent)
+                    HomeSiteSwitchButton(showsTitle: true)
                     if !isIPBlocked {
                         CloudflareVerifyButton(errorMessage: message)
                     }
@@ -138,6 +158,24 @@ struct HomeView: View {
                         .padding(.top, 8)
                 }
             }
+        case .loaded(let snapshot) where snapshot.sections.isEmpty:
+            // Defensive: an empty snapshot must not render as a
+            // blank page (load path already rejects these).
+            VStack(spacing: 12) {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                Text("首页加载失败")
+                    .font(.headline)
+                Button("重试") {
+                    viewModel.load()
+                }
+                .buttonStyle(.borderedProminent)
+                HomeSiteSwitchButton(showsTitle: true)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
         case .loaded(let snapshot):
             let scroll = loadedScrollView(
                 banners: snapshot.banners,
@@ -268,12 +306,21 @@ struct HomeView: View {
     private func orderedSections(_ sections: [HomeSectionRow]) -> [HomeSectionRow] {
         let separator = HomeSectionStorage.current.separator
         let hidden = Set(homeSectionHiddenRaw.split(separator: separator).map(String.init))
-        let filtered = sections.filter { !hidden.contains($0.key) }
+        // Dedupe by key first: a snapshot carrying duplicate
+        // section keys (older build / bad cache) must not crash
+        // Dictionary(uniqueKeysWithValues:) or ForEach identity.
+        var seenKeys = Set<String>()
+        let filtered = sections.filter {
+            !hidden.contains($0.key) && seenKeys.insert($0.key).inserted
+        }
         let preferred = homeSectionOrderRaw
             .split(separator: separator)
             .map(String.init)
         guard !preferred.isEmpty else { return filtered }
-        let bySectionKey = Dictionary(uniqueKeysWithValues: filtered.map { ($0.key, $0) })
+        let bySectionKey = Dictionary(
+            filtered.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var seen = Set<String>()
         var result: [HomeSectionRow] = []
         for key in preferred {
@@ -328,9 +375,14 @@ private struct HomeLargeTitleView: View {
 }
 
 /// Three-dot button at the home top-right: opens the ten-site menu
-/// (current site checked). Switching reuses the same confirm alert
-/// and AppDomain.applySite path as 我的 → 来源.
+/// (current site checked). Picking a site switches immediately
+/// unless 外观 → 切站确认 is on, in which case the confirm alert
+/// shows first — same rule as 我的 → 来源 and 网络 → 站点.
+/// `showsTitle` renders a labelled button for the loading / error
+/// states, where the escape hatch must be unmissable.
 struct HomeSiteSwitchButton: View {
+    var showsTitle = false
+
     @State private var pendingSite: AppSite?
 
     var body: some View {
@@ -338,7 +390,11 @@ struct HomeSiteSwitchButton: View {
             ForEach(AppSite.allCases) { site in
                 Button {
                     guard site != AppDomain.currentSite else { return }
-                    pendingSite = site
+                    if AppDomain.siteSwitchConfirmationEnabled {
+                        pendingSite = site
+                    } else {
+                        AppDomain.applySite(site)
+                    }
                 } label: {
                     if site == AppDomain.currentSite {
                         Label(site.displayName, systemImage: "checkmark")
@@ -348,15 +404,28 @@ struct HomeSiteSwitchButton: View {
                 }
             }
         } label: {
-            // Ellipsis inside a liquid-glass circle: the button sits in
-            // page content (not the system bar), so no disc is provided.
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 38, height: 38)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            if showsTitle {
+                Label("切换站点", systemImage: "ellipsis.circle")
+                    .font(.body.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .contentShape(Rectangle())
+            } else {
+                // Ellipsis inside a liquid-glass circle: the button
+                // sits in page content (not the system bar), so no
+                // disc is provided. The material backing keeps it
+                // visible on plain light backgrounds (loading /
+                // error states), where bare glass disappeared.
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
         }
         .accessibilityLabel("切换站点")
         .alert(item: $pendingSite) { site in
