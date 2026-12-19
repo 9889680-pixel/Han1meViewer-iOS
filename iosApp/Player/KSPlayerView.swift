@@ -348,16 +348,16 @@ struct KSPlayerView: View {
         }
     }
 
-    /// Opening-buffer watchdog: some lines accept the connection
-    /// then never deliver (the player sits on the spinner at line
-    /// selection). The default line plays first with no competing
-    /// probes; only if it is still buffering after 3s does the
-    /// line race start probing challengers, and if the first
-    /// buffer has not finished within 10s total an untried
-    /// sibling line is switched to once instead of leaving the
-    /// user stuck on a dead line.
+    /// Opening-buffer watchdog, 糖心 only: some of its lines
+    /// accept the connection then never deliver (the player sits
+    /// on the spinner at line selection). If the first buffer
+    /// has not finished within 10s an untried sibling line is
+    /// switched to once instead of leaving the user stuck on a
+    /// dead line. Other sites follow the original playback
+    /// logic: default line direct, no watchdog, no auto-switch.
     private func scheduleInitialStallWatchdog() {
-        guard !currentSourceBecamePlayable, initialStallTask == nil else { return }
+        guard AppDomain.currentSite == .tangxin,
+              !currentSourceBecamePlayable, initialStallTask == nil else { return }
         initialStallTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled, !currentSourceBecamePlayable,
@@ -522,10 +522,12 @@ struct KSPlayerView: View {
     private func handlePlaybackFinished(error: Error?) {
         if let error {
             AppLogger.log("player finish errorCode=\((error as NSError).code)")
-            // If the active line fails to open, try an untried
-            // sibling line once before surfacing the failure
-            // (AVToday HLS/MP4 pair, 糖心 线路1/线路2, quality tiers).
-            if let active = activeSource,
+            // 糖心 only: if the active line fails to open, try an
+            // untried sibling line once before surfacing the
+            // failure. Other sites follow the original: surface
+            // the failure directly.
+            if AppDomain.currentSite == .tangxin,
+               let active = activeSource,
                !failedSourceIDs.contains(active.id),
                let fallback = untriedFallbackSource(after: active) {
                 failedSourceIDs.insert(active.id)
@@ -630,9 +632,13 @@ struct KSPlayerView: View {
         SystemVolumeController.acquire()
         volumeObserver.start()
         let isFirstMount = playbackState.markAppear()
-        // No line race on mount: the default line gets the full
-        // bandwidth for its first frame. Probing challengers only
-        // starts from the stall watchdog if buffering persists.
+        // Playback follows the original: the default line plays
+        // directly with no probing. 糖心 is the exception — its
+        // lines race on mount so a playable line is auto-selected
+        // (startLineRaceIfNeeded is scoped to 糖心 only).
+        if isFirstMount {
+            startLineRaceIfNeeded()
+        }
         if isFirstMount {
             statusObserver.setPlaybackRequested(shouldAutoPlayCurrentSource ?? autoPlayOnEnter)
         }
