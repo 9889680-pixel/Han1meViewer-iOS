@@ -10,11 +10,54 @@ import Han1meShared
 /// reliably and never wedge `CloudflareRetryCenter`.
 @MainActor
 private final class CloudflareTopMostPresenter: ObservableObject {
-    private weak var presentedHost: UIViewController?
+    /// Strong until finish: a weak host could dealloc while
+    /// presented (site-switch teardown), leaving isPresenting
+    /// stuck with nothing on screen.
+    private var presentedHost: UIViewController?
     private var isPresenting = false
     private var retryWorkItem: DispatchWorkItem?
     private var watchdogWorkItem: DispatchWorkItem?
     private var presentationStartedAt: Date?
+    private var siteChangeObserver: NSObjectProtocol?
+
+    init() {
+        // Site switch: any challenge sheet / pending retry from
+        // the old site must not survive into the new site's tree
+        // (91 -> AVToday pure white: the old CF host was torn
+        // down with the old tree while waiters stayed parked).
+        siteChangeObserver = NotificationCenter.default.addObserver(
+            forName: AppDomain.siteChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.cancelForSiteSwitch() }
+        }
+    }
+
+    deinit {
+        if let siteChangeObserver {
+            NotificationCenter.default.removeObserver(siteChangeObserver)
+        }
+    }
+
+    private func cancelForSiteSwitch() {
+        let wasActive = isPresenting || presentedHost != nil || retryWorkItem != nil
+        retryWorkItem?.cancel()
+        retryWorkItem = nil
+        watchdogWorkItem?.cancel()
+        watchdogWorkItem = nil
+        let host = presentedHost
+        presentedHost = nil
+        presentationStartedAt = nil
+        isPresenting = false
+        if let host, host.presentingViewController != nil, !host.isBeingDismissed {
+            host.dismiss(animated: false)
+        }
+        if wasActive {
+            CloudflareRetryCenter.signalFailed(
+                reason: String(localized: "Cloudflare 验证已取消"))
+        }
+    }
 
     func present(url: URL, cloudflareFeature: CloudflareFeature) {
         if isPresenting {
@@ -53,6 +96,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         if topVC.isBeingPresented || topVC.isBeingDismissed {
             if remainingRetries > 0 {
                 let item = DispatchWorkItem { [weak self] in
+                    self?.retryWorkItem = nil
                     self?.attemptPresentation(
                         url: url,
                         cloudflareFeature: cloudflareFeature,
@@ -94,8 +138,14 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         // land on their error state instead of hanging.
         watchdogWorkItem?.cancel()
         let watchdog = DispatchWorkItem { [weak self] in
-            guard let self, let host = self.presentedHost else { return }
-            if host.presentingViewController == nil && !host.isBeingPresented {
+            guard self.isPresenting else { return }
+            // Self-heal every stuck shape: host gone while the
+            // flag says presenting, host never attached to a
+            // window, or host presented by a torn-down parent.
+            let host = self.presentedHost
+            if host == nil
+                || host?.view.window == nil
+                || (host?.presentingViewController == nil && host?.isBeingPresented == false) {
                 self.finish(outcome: .failed(String(localized: "Cloudflare 验证页面未能打开，请重试。")))
             }
         }

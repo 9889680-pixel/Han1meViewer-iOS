@@ -37,6 +37,16 @@ final class TabBarVisibilityController: ObservableObject {
         onVisibilityChange?(target)
     }
 
+    /// Site switch: drop every hidden request and show the bar.
+    /// A pushed page from the old site may never fire its
+    /// onDisappear release when the tree is swapped, leaving
+    /// the new site with a permanently hidden tab bar.
+    func forceVisible() {
+        hiddenRequesters = 0
+        visibility = .visible
+        onVisibilityChange?(.visible)
+    }
+
     func release(animated: Bool = true) {
         hiddenRequesters = max(0, hiddenRequesters - 1)
         guard hiddenRequesters == 0 else { return }

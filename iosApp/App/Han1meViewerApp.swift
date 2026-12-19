@@ -34,6 +34,31 @@ struct Han1meViewerApp: App {
     /// failure auto-falls-back to a known-good site, a manually
     /// switched-to site shows its error state instead.
     @State private var isLaunchSite = true
+    @State private var didStartLaunchWatchdog = false
+
+    /// Launch watchdog: if the launch site's home has not
+    /// reached a visible loaded/failed state within 3s, the
+    /// launch is wedged (white screen) — force-switch to the
+    /// fallback site instead of leaving the user locked out.
+    /// A rendered home marks itself visible from HomeView, so
+    /// a healthy slow load that already failed/loaded (or a
+    /// snapshot home) never trips this.
+    private func startLaunchWatchdog() {
+        guard !didStartLaunchWatchdog else { return }
+        didStartLaunchWatchdog = true
+        let launchSite = activeSite
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard isLaunchSite,
+                  activeSite == launchSite,
+                  AppDomain.currentSite == launchSite,
+                  AppDomain.visibleHomeSite != launchSite,
+                  let fallback = AppDomain.fallbackSite(excluding: launchSite)
+            else { return }
+            AppLogger.log("launch watchdog: \(launchSite.rawValue) home not visible in 3s, falling back to \(fallback.rawValue)")
+            AppDomain.applySite(fallback)
+        }
+    }
 
     /// Idle prefetch of the other sites' homes into the snapshot
     /// cache, so switching lands on rendered content. One site at a
@@ -217,7 +242,6 @@ struct Han1meViewerApp: App {
         WindowGroup {
             rootView
                 .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.colorScheme)
-                .id(siteGeneration)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Paint the entire scene, but let controls respect its safe areas.
                 .background(Color(uiColor: .systemBackground).ignoresSafeArea())
@@ -226,6 +250,7 @@ struct Han1meViewerApp: App {
                     DownloadManager.shared.configure(environment: sharedEnvironment)
                     WatchedStateStore.shared.configure(environment: sharedEnvironment)
                     AppLogger.log("app launched ios=\(UIDevice.current.systemVersion)")
+                    startLaunchWatchdog()
                     startIdlePrefetch()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: AppDomain.siteChangedNotification)) { _ in
@@ -234,6 +259,11 @@ struct Han1meViewerApp: App {
                     // Per-site cookies/history stay isolated in storage.
                     deepLinkedVideo = nil
                     searchState.launchRequest = nil
+                    for controller in [homeTabBarVisibility, mineTabBarVisibility,
+                                       searchTabBarVisibility, favoritesTabBarVisibility,
+                                       historyTabBarVisibility] {
+                        controller.forceVisible()
+                    }
                     selectedTab = .home
                     isLaunchSite = false
                     activeSite = AppDomain.currentSite
@@ -273,9 +303,15 @@ struct Han1meViewerApp: App {
     @ViewBuilder
     private var rootView: some View {
         if #available(iOS 26.0, *) {
+            // No .id(siteGeneration) on iOS 26: destroying and
+            // recreating the whole scene tree on site switch
+            // tore down the presenting host mid-presentation
+            // (pure white, no tab bar). The UIKit container
+            // swaps its tabs in place on contentGeneration.
             modernTabView
         } else {
             legacyTabView
+                .id(siteGeneration)
         }
     }
 
@@ -625,6 +661,13 @@ private struct UIKitTabBarContainer: UIViewControllerRepresentable {
                     searchController = nil
                     lastContainerSelectedTab = nil
                     currentSelected = container.selectedTab
+                    // In-place tab swap must not inherit a hidden /
+                    // faded / minimized bar from the old site.
+                    tabBarController.tabBar.isHidden = false
+                    tabBarController.tabBar.alpha = 1
+                    tabBarController.tabBarMinimizeBehavior = .never
+                    searchButtonHiddenForMinimize = false
+                    expandedBottomInset = 0
                 }
             }
             if !didConfigure {

@@ -326,6 +326,17 @@ enum AppDomain {
     /// Home failed cleanly (error state reached, not a freeze):
     /// clear the launch marker so a manual retry / next launch is
     /// not treated as a dead-site boot.
+    /// Site whose home has actually rendered a loaded/failed
+    /// state this process. Set from HomeView's first visible
+    /// frame only — never from view-model init or a load
+    /// completing off-screen — so the launch watchdog can tell
+    /// a rendered home from a white screen.
+    private(set) static var visibleHomeSite: AppSite?
+
+    static func markHomeVisible(_ site: AppSite) {
+        visibleHomeSite = site
+    }
+
     static func clearLaunchHomePending(for site: AppSite) {
         let defaults = UserDefaults.standard
         if defaults.string(forKey: launchHomePendingSiteKey) == site.rawValue {

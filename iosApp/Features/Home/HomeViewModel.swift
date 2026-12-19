@@ -93,7 +93,11 @@ final class HomeViewModel: ObservableObject {
         if let cached = HomeSnapshotCache.shared.snapshot(for: site),
            cached.hasContent {
             state = .loaded(cached)
-            AppDomain.markSiteHomeLoaded(site)
+            // No markSiteHomeLoaded here: init rendering a
+            // snapshot is not proof the home reached the screen
+            // (white-screen launches cleared their own pending
+            // marker). HomeView marks it on its first visible
+            // loaded/failed frame.
         }
     }
 
@@ -208,7 +212,8 @@ final class HomeViewModel: ObservableObject {
             // loaded scroll view, and never cache it.
             guard home.hasContent else { throw HomeLoadEmpty() }
             HomeSnapshotCache.shared.store(home, for: site)
-            AppDomain.markSiteHomeLoaded(site)
+            // Pending marker clears in HomeView once this state
+            // is actually on screen, not when the load returns.
             loadCount += 1
             state = .loaded(home)
             prefetchInitialCovers(for: home)

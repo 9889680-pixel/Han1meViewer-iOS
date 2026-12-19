@@ -89,9 +89,41 @@ struct HomeView: View {
                 .task {
                     viewModel.loadIfNeeded()
                 }
+                .onAppear { markHomeVisibleIfRendered() }
+                .onChange(of: homeRenderedKind) { _, _ in
+                    markHomeVisibleIfRendered()
+                }
                 .refreshable {
                     await viewModel.refresh()
                 }
+        }
+    }
+
+    /// 0 = not rendered yet (idle/loading), 1 = loaded,
+    /// 2 = failed. Drives the pending-marker clear below.
+    private var homeRenderedKind: Int {
+        switch viewModel.state {
+        case .idle, .loading: return 0
+        case .loaded: return 1
+        case .failed: return 2
+        }
+    }
+
+    /// First visible loaded/failed frame: only now may the
+    /// launch pending marker clear (and the site count as
+    /// known-good). Clearing it in view-model init / load
+    /// completion let white-screen launches erase the very
+    /// marker the next launch needed to fall back.
+    private func markHomeVisibleIfRendered() {
+        switch viewModel.state {
+        case .loaded:
+            AppDomain.markHomeVisible(site)
+            AppDomain.markSiteHomeLoaded(site)
+        case .failed:
+            AppDomain.markHomeVisible(site)
+            AppDomain.clearLaunchHomePending(for: site)
+        case .idle, .loading:
+            break
         }
     }
 

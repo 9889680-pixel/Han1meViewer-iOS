@@ -87,10 +87,19 @@ enum CloudflareRetryCenter {
         block: @escaping @MainActor () async throws -> T
     ) async throws -> T {
         try Task.checkCancellation()
+        // Capture the site this read belongs to: if the user
+        // switches sites while it is in flight, its challenge
+        // must never present over the new site (91 -> AVToday
+        // white screen: old site's CF sheet presented into the
+        // torn-down tree).
+        let siteAtStart = AppDomain.currentSite
         do {
             return try await block()
         } catch {
             try Task.checkCancellation()
+            guard AppDomain.currentSite == siteAtStart else {
+                throw CancellationError()
+            }
             guard DomainErrorCode.isCloudflare(error),
                   let url = challengeURL ?? URL(string: AppDomain.cloudflareChallengeURL) else { throw error }
             try await waitForResolution(url: url)
