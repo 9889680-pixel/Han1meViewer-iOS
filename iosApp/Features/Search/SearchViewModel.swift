@@ -14,6 +14,11 @@ final class SearchViewModel: PaginatedViewModel<SearchScreenSnapshot> {
     private var currentFilters = SearchFilterState()
     private var currentRecordHistory = false
     private var currentSearchScope = SearchScope.videos
+    /// True while the shown results came from a typed keyword
+    /// search (vs a home-section list with an empty keyword).
+    /// Clearing the field / reopening search drops those stale
+    /// results back to history; section lists stay.
+    private(set) var hasActiveKeywordSearch = false
 
     private enum SearchScope {
         case videos
@@ -70,6 +75,7 @@ final class SearchViewModel: PaginatedViewModel<SearchScreenSnapshot> {
 
     func showHistory() {
         loadHistory()
+        hasActiveKeywordSearch = false
         currentKeyword = ""
         currentFilters = SearchFilterState()
         currentRecordHistory = false
@@ -92,6 +98,7 @@ final class SearchViewModel: PaginatedViewModel<SearchScreenSnapshot> {
         currentFilters = nextFilters
         currentRecordHistory = recordHistory
         currentSearchScope = .videos
+        hasActiveKeywordSearch = !trimmedKeyword.isEmpty
         self.filters = nextFilters
         AppLogger.log("search filters=\(nextFilters.activeCount)")
         super.load()
@@ -104,6 +111,7 @@ final class SearchViewModel: PaginatedViewModel<SearchScreenSnapshot> {
         currentFilters = SearchFilterState()
         currentRecordHistory = false
         currentSearchScope = .artist
+        hasActiveKeywordSearch = true
         filters.reset()
         AppLogger.log("search artist")
         super.load()
@@ -115,6 +123,7 @@ final class SearchViewModel: PaginatedViewModel<SearchScreenSnapshot> {
         currentFilters = SearchFilterState()
         currentRecordHistory = false
         currentSearchScope = .subscribedArtist
+        hasActiveKeywordSearch = true
         filters.reset()
         AppLogger.log("search subscribed artist")
         super.load()

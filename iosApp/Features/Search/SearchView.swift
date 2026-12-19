@@ -62,10 +62,26 @@ struct SearchView: View {
                 if case .idle = viewModel.state {
                     viewModel.loadHistory()
                 }
+                // Reopening search with an empty field must not
+                // keep showing the last search's results.
+                if state.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   state.launchRequest == nil,
+                   viewModel.hasActiveKeywordSearch {
+                    viewModel.showHistory()
+                }
                 consumeLaunchRequestIfNeeded()
             }
             .onValueChange(of: state.launchRequest?.id) { _ in
                 consumeLaunchRequestIfNeeded()
+            }
+            .onValueChange(of: state.keyword) { keyword in
+                // Clearing the field (system X / deleting text)
+                // drops stale results back to search history.
+                if keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   state.launchRequest == nil,
+                   viewModel.hasActiveKeywordSearch {
+                    viewModel.showHistory()
+                }
             }
             .onDisappear { isLegacySearchPresented = false }
         }
