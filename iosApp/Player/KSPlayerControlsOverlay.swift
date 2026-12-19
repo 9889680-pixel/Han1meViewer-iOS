@@ -136,15 +136,11 @@ struct KSPlayerControlsOverlay: View {
                 }
             }
 
-            // KSPlayer's timemodel reports a 1s placeholder total
-            // before the media loads; showing it reads as a fake
-            // 1-second empty video on every site. Show --:-- until
-            // a real duration arrives.
-            Text(
-                AppDomain.currentSite != .tangxin || coordinator.timemodel.totalTime > 1
-                    ? KSPlayerDisplayFormatter.time(TimeInterval(coordinator.timemodel.totalTime))
-                    : "--:--"
-            )
+            // Original Han1meViewer writing: format totalTime
+            // directly; before the media loads KSPlayer reports
+            // a 1s placeholder, so this reads 00:01 until the
+            // real duration arrives. No --:-- special case.
+            Text(KSPlayerDisplayFormatter.time(TimeInterval(coordinator.timemodel.totalTime)))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.white)
 

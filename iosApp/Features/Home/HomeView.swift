@@ -878,15 +878,11 @@ struct HomeVideoCard: View, Equatable {
         }
         .frame(width: width, alignment: .leading)
         .videoCardSurface()
-        // Pause idle prefetch the moment a card is tapped, before
-        // the push transition starts competing with it. The
-        // detail page's exit posts the resume.
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                NotificationCenter.default.post(
-                    name: AppDomain.pausePrefetchNotification, object: nil)
-            }
-        )
+        // No tap gesture here: a simultaneousGesture TapGesture
+        // on the card label swallowed the NavigationLink tap on
+        // device (home cards dead, history cards fine). Idle
+        // prefetch pauses from VideoDetailView.onAppear via
+        // AppDomain.detailPageEntered() instead.
     }
 }
 
