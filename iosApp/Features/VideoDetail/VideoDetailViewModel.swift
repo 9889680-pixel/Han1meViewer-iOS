@@ -60,6 +60,20 @@ final class VideoDetailViewModel: ObservableObject {
     }
 
     private func loadVideo(videoCode: String, preserveLoadedOnFailure: Bool = false) async {
+        // Press-prefetch hit: the card press already fetched this
+        // detail, so land loaded with no second request. In-flight
+        // prefetch is awaited instead of duplicated.
+        if !preserveLoadedOnFailure,
+           let prefetched = await VideoDetailPrefetchCache.shared
+               .consume(site: AppDomain.currentSite, videoCode: videoCode) {
+            guard !Task.isCancelled, loadingVideoCode == videoCode else { return }
+            loadedVideoCode = videoCode
+            lastSavedPlaybackMillis = prefetched.playbackPositionMillis
+            state = .loaded(prefetched.updatingFavorite(
+                isFavorite: LocalLibraryStore.shared.contains(
+                    kind: .favorites, videoCode: videoCode)))
+            return
+        }
         defer {
             if loadingVideoCode == videoCode {
                 loadingVideoCode = nil
@@ -167,6 +181,84 @@ struct VideoActionMessage: Identifiable {
         case .success(let symbol): return symbol ?? "checkmark"
         case .failure: return "xmark"
         case .info: return "info.circle.fill"
+        }
+    }
+}
+
+/// Detail prefetch started on card press (not a gesture: the
+/// NavigationLink button style reports the press, so navigation
+/// is never swallowed). Keyed by site + code, short TTL, small
+/// cap; a failed prefetch is dropped and the detail page loads
+/// normally (including the Cloudflare retry path, which prefetch
+/// deliberately does not trigger).
+@MainActor
+final class VideoDetailPrefetchCache {
+    static let shared = VideoDetailPrefetchCache()
+
+    private struct Entry {
+        var task: Task<VideoDetailScreenSnapshot?, Never>
+        var snapshot: VideoDetailScreenSnapshot?
+        var date: Date
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private static let ttl: TimeInterval = 120
+    private static let cap = 12
+
+    private func key(site: AppSite, videoCode: String) -> String {
+        "\(site.rawValue)|\(videoCode)"
+    }
+
+    func prefetch(site: AppSite, videoCode: String, feature: VideoFeature) {
+        let key = key(site: site, videoCode: videoCode)
+        prune()
+        if entries[key] != nil { return }
+        let task = Task<VideoDetailScreenSnapshot?, Never> { [weak self] in
+            guard let raw = try? await feature.loadVideo(videoCode: videoCode)
+            else {
+                self?.entries.removeValue(forKey: key)
+                self?.order.removeAll { $0 == key }
+                return nil
+            }
+            let screen = VideoDetailScreenSnapshot(raw)
+            if var entry = self?.entries[key] {
+                entry.snapshot = screen
+                entry.date = Date()
+                self?.entries[key] = entry
+            }
+            return screen
+        }
+        entries[key] = Entry(task: task, snapshot: nil, date: Date())
+        order.append(key)
+        while order.count > Self.cap {
+            entries.removeValue(forKey: order.removeFirst())
+        }
+    }
+
+    /// Fresh prefetched snapshot, awaiting the in-flight prefetch
+    /// when the press beat the page by only a moment.
+    func consume(site: AppSite, videoCode: String) async -> VideoDetailScreenSnapshot? {
+        let key = key(site: site, videoCode: videoCode)
+        guard let entry = entries[key],
+              Date().timeIntervalSince(entry.date) < Self.ttl else {
+            entries.removeValue(forKey: key)
+            order.removeAll { $0 == key }
+            return nil
+        }
+        if let snapshot = entry.snapshot { return snapshot }
+        return await entry.task.value
+    }
+
+    private func prune() {
+        let now = Date()
+        order = order.filter { key in
+            guard let entry = entries[key],
+                  now.timeIntervalSince(entry.date) < Self.ttl else {
+                entries.removeValue(forKey: key)
+                return false
+            }
+            return true
         }
     }
 }

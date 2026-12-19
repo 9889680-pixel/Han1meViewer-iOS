@@ -92,6 +92,10 @@ struct HomeView: View {
                         viewportWidth = width
                     }
                 }
+                .environment(\.detailPrefetch, DetailPrefetchAction { [videoFeature, site] code in
+                    VideoDetailPrefetchCache.shared.prefetch(
+                        site: site, videoCode: code, feature: videoFeature)
+                })
                 .task {
                     viewModel.loadIfNeeded()
                 }
@@ -595,6 +599,11 @@ private struct HomeBannerCarousel: View {
 private struct HomeBannerView: View, Equatable {
     let banner: HomeBannerRow
     let usesCompactBanner: Bool
+    @Environment(\.detailPrefetch) private var detailPrefetch
+
+    static func == (lhs: HomeBannerView, rhs: HomeBannerView) -> Bool {
+        lhs.banner == rhs.banner && lhs.usesCompactBanner == rhs.usesCompactBanner
+    }
 
     var body: some View {
         Group {
@@ -606,7 +615,9 @@ private struct HomeBannerView: View, Equatable {
                 ))) {
                     bannerContent
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DetailPrefetchButtonStyle {
+                    detailPrefetch?.run(videoCode)
+                })
             } else {
                 bannerContent
             }
@@ -664,6 +675,12 @@ private struct TangxinHomeSection: View, Equatable {
     let section: HomeSectionRow
     let cardWidth: CGFloat
     let showsMoreLink: Bool
+    @Environment(\.detailPrefetch) private var detailPrefetch
+
+    static func == (lhs: TangxinHomeSection, rhs: TangxinHomeSection) -> Bool {
+        lhs.section == rhs.section && lhs.cardWidth == rhs.cardWidth
+            && lhs.showsMoreLink == rhs.showsMoreLink
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -695,7 +712,9 @@ private struct TangxinHomeSection: View, Equatable {
                         HomeVideoCard(video: video, width: width)
                             .equatable()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DetailPrefetchButtonStyle {
+                        detailPrefetch?.run(video.videoCode)
+                    })
                 }
             }
         }
@@ -706,6 +725,12 @@ private struct HomeCategorySection: View, Equatable {
     let section: HomeSectionRow
     let cardWidth: CGFloat
     let showsMoreLink: Bool
+    @Environment(\.detailPrefetch) private var detailPrefetch
+
+    static func == (lhs: HomeCategorySection, rhs: HomeCategorySection) -> Bool {
+        lhs.section == rhs.section && lhs.cardWidth == rhs.cardWidth
+            && lhs.showsMoreLink == rhs.showsMoreLink
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -739,7 +764,9 @@ private struct HomeCategorySection: View, Equatable {
                         HomeVideoCard(video: video, width: width)
                             .equatable()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DetailPrefetchButtonStyle {
+                        detailPrefetch?.run(video.videoCode)
+                    })
                 }
             }
         }
@@ -958,6 +985,7 @@ private struct HomeLazyCategorySection: View {
     @StateObject private var viewModel: SearchViewModel
     @State private var cachedVideos: [HomeVideoRow]
     @State private var isLoading = false
+    @Environment(\.detailPrefetch) private var detailPrefetch
 
     private static let cache = HomeLazyShelfCache()
 
@@ -1051,7 +1079,9 @@ private struct HomeLazyCategorySection: View {
                             HomeVideoCard(video: video, width: width)
                                 .equatable()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DetailPrefetchButtonStyle {
+                            detailPrefetch?.run(video.videoCode)
+                        })
                     }
                 }
             }
@@ -1118,5 +1148,37 @@ private struct WindowVisibilityProbe: UIViewRepresentable {
         if uiView.window != nil {
             DispatchQueue.main.async { onChange(true) }
         }
+    }
+}
+
+/// Press-to-prefetch plumbing: the action travels by environment
+/// so shelf views stay Equatable on their data alone.
+struct DetailPrefetchAction {
+    let run: (String) -> Void
+}
+
+private struct DetailPrefetchKey: EnvironmentKey {
+    static let defaultValue: DetailPrefetchAction? = nil
+}
+
+extension EnvironmentValues {
+    var detailPrefetch: DetailPrefetchAction? {
+        get { self[DetailPrefetchKey.self] }
+        set { self[DetailPrefetchKey.self] = newValue }
+    }
+}
+
+/// Reports the press so detail prefetch starts under the finger.
+/// A ButtonStyle cannot swallow the NavigationLink tap the way
+/// the removed simultaneousGesture did; the label only dims.
+struct DetailPrefetchButtonStyle: ButtonStyle {
+    let onPress: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress() }
+            }
     }
 }

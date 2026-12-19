@@ -27,7 +27,10 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -250,12 +253,25 @@ class AsmrHoneySiteRepository(
         val slug = code.substringAfterLast('/')
             .takeIf { it.isNotEmpty() }
             ?: throw DomainException(DomainError.Parse("ASMRHoney video code is empty."))
-        val root = fetchJson("$baseUrl/data/clips/${encodePathSegment(slug)}.json")
+        // Clip, creators and index are independent fetches:
+        // run them in parallel instead of serially.
+        val (root, creators, index) = supervisorScope {
+            val rootDeferred = async {
+                fetchJson("$baseUrl/data/clips/${encodePathSegment(slug)}.json")
+            }
+            val creatorsDeferred = async {
+                runCatching { loadCreators() }
+                    .getOrElse { if (it is CancellationException) throw it else emptyMap() }
+            }
+            val indexDeferred = async {
+                runCatching { loadIndex() }
+                    .getOrElse { if (it is CancellationException) throw it else emptyList() }
+            }
+            Triple(rootDeferred.await(), creatorsDeferred.await(), indexDeferred.await())
+        }
         val clipJson = (root["clip"] as? JsonObject)
             ?: throw DomainException(DomainError.Parse("ASMRHoney video not found."))
-        val creators = runCatching { loadCreators() }.getOrDefault(emptyMap())
         val related = runCatching {
-            val index = loadIndex()
             val creator = clipJson.stringField("creator").orEmpty()
             val tags = clipJson.stringList("tags").toSet()
             val sameCreator = index.filter { it.creator == creator && it.slug != slug }

@@ -239,9 +239,19 @@ class MissAvSiteRepository(
         if (code.isBlank()) {
             throw DomainException(DomainError.Parse("MissAV video code is empty."))
         }
-        val html = fetch("/cn/${encodePathSegment(code)}")
+        // Detail HTML and related list only need the code: run
+        // them together instead of serially (related failure
+        // still falls back to the parsed page's own related).
+        val (html, relatedFetched) = supervisorScope {
+            val htmlDeferred = async { fetch("/cn/${encodePathSegment(code)}") }
+            val relatedDeferred = async {
+                runCatching { fetchRelated(code) }
+                    .getOrElse { if (it is CancellationException) throw it else emptyList() }
+            }
+            htmlDeferred.await() to relatedDeferred.await()
+        }
         val video = withContext(Dispatchers.Default) { parseVideo(html, code) }
-        val related = fetchRelated(code).ifEmpty { video.relatedHanimes }
+        val related = relatedFetched.ifEmpty { video.relatedHanimes }
         // MissAV shows no actress avatar; the UI substitutes the site logo.
         return video.copy(relatedHanimes = related)
     }

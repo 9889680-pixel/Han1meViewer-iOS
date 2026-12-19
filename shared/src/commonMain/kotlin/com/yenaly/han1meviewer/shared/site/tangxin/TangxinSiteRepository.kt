@@ -106,7 +106,18 @@ class TangxinSiteRepository(
     private var cachedChannelsAt: Long = 0L
 
     override suspend fun home(requireSession: Boolean): HomePage {
-        val channels = loadChannels()
+        // Prewarm the distribution token in parallel with the
+        // channel fetch so the first detail tap does not pay the
+        // splash race serially. Failure is ignored here; detail
+        // keeps its own refresh/retry path.
+        val channels = coroutineScope {
+            val tokenDeferred = async {
+                runCatching { accountToken(forceRefresh = false) }
+            }
+            val loaded = loadChannels()
+            tokenDeferred.await()
+            loaded
+        }
         // Official layout: the default channel （精选） columns in
         // server order, each a two-column grid in the UI layer,
         // then the remaining channels （最新/原创/网黄/福利姬/典藏/

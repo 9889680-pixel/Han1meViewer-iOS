@@ -632,16 +632,27 @@ final class HomeSnapshotCache: @unchecked Sendable {
         }
     }
 
+    private var pendingWrites: [AppSite: DispatchWorkItem] = [:]
+
     func store(_ snapshot: HomeScreenSnapshot, for site: AppSite) {
         guard snapshot.hasContent, snapshot.siteRawValue == site.rawValue else { return }
         purgeLegacyDefaultsIfNeeded()
         let entry = Entry(storedAt: Date(), snapshot: snapshot)
         lock.lock()
+        // Incremental: an unchanged home (refresh returning the
+        // same sections, trailer re-store) only bumps freshness;
+        // no re-encode, no file rewrite.
+        let unchanged = memory[site]?.snapshot == snapshot
         memory[site] = entry
         touchLocked(site)
         lock.unlock()
-        guard let url = fileURL(for: site) else { return }
-        ioQueue.async {
+        guard !unchanged, let url = fileURL(for: site) else { return }
+        // Debounce persists: load + trailer append + refresh can
+        // store several times in a burst; only the last snapshot
+        // is encoded and written.
+        lock.lock()
+        pendingWrites[site]?.cancel()
+        let work = DispatchWorkItem {
             guard let data = try? JSONEncoder().encode(entry),
                   data.count <= Self.maxPersistedBytes else { return }
             try? FileManager.default.createDirectory(
@@ -649,6 +660,9 @@ final class HomeSnapshotCache: @unchecked Sendable {
                 withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
+        pendingWrites[site] = work
+        lock.unlock()
+        ioQueue.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
     private func isSane(_ entry: Entry, for site: AppSite) -> Bool {

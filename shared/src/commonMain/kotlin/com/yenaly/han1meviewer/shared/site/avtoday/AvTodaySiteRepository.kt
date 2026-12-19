@@ -189,10 +189,21 @@ class AvTodaySiteRepository(
             .removeSuffix(".html")
             .takeIf { it.isNotBlank() }
             ?: throw DomainException(DomainError.Parse("AVToday video code is empty."))
-        val html = fetch("/chs/video/${encodePathSegment(code)}.html")
-        val playerHtml = runCatching { fetch("/player", linkedMapOf("s" to code)) }
-            .getOrDefault("")
-        val related = runCatching { fetchRelated(code) }.getOrDefault(emptyList())
+        // Detail, player and related only need the code: fetch
+        // all three in parallel; player/related failures keep
+        // their empty fallbacks.
+        val (html, playerHtml, related) = supervisorScope {
+            val htmlDeferred = async { fetch("/chs/video/${encodePathSegment(code)}.html") }
+            val playerDeferred = async {
+                runCatching { fetch("/player", linkedMapOf("s" to code)) }
+                    .getOrElse { if (it is CancellationException) throw it else "" }
+            }
+            val relatedDeferred = async {
+                runCatching { fetchRelated(code) }
+                    .getOrElse { if (it is CancellationException) throw it else emptyList() }
+            }
+            Triple(htmlDeferred.await(), playerDeferred.await(), relatedDeferred.await())
+        }
         return withContext(Dispatchers.Default) {
             parseVideo(html, playerHtml, code, related)
         }

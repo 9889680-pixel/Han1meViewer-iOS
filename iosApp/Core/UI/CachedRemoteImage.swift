@@ -101,10 +101,12 @@ enum RemoteImageRequestFactory {
         var urlRequest = URLRequest(url: url)
         urlRequest.setValue(AppDomain.imageRefererURL, forHTTPHeaderField: "Referer")
         urlRequest.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        guard let resizeWidth else {
-            return ImageRequest(urlRequest: urlRequest)
-        }
-        return ImageRequest(urlRequest: urlRequest, processors: [.resize(width: resizeWidth)])
+        // No explicit width still caps decode at 720: full-size
+        // covers/avatars decoded at native resolution cost main-
+        // thread hitches for no visible gain at card sizes.
+        return ImageRequest(
+            urlRequest: urlRequest,
+            processors: [.resize(width: resizeWidth ?? 720)])
     }
 
     private static func normalizedURL(_ raw: String) -> URL? {
@@ -237,7 +239,7 @@ private actor BncCoverLoader {
     private static func diskImage(for urlString: String) -> UIImage? {
         guard let file = diskURL(for: urlString),
               let data = try? Data(contentsOf: file) else { return nil }
-        return UIImage(data: data)
+        return downscaled(data)
     }
 
     private static func writeDisk(_ image: UIImage, for urlString: String) {
