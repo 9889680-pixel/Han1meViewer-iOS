@@ -138,7 +138,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         // land on their error state instead of hanging.
         watchdogWorkItem?.cancel()
         let watchdog = DispatchWorkItem { [weak self] in
-            guard self.isPresenting else { return }
+            guard let self, self.isPresenting else { return }
             // Self-heal every stuck shape: host gone while the
             // flag says presenting, host never attached to a
             // window, or host presented by a torn-down parent.
