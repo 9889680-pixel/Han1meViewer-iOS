@@ -244,6 +244,43 @@ private actor BncCoverLoader {
         guard let file = diskURL(for: urlString),
               let data = image.jpegData(compressionQuality: 0.8) else { return }
         try? data.write(to: file, options: .atomic)
+        trimDiskCacheIfNeeded()
+    }
+
+    /// 50 MB cap for decrypted .bnc covers, evicted oldest-first
+    /// on a background queue (the directory grew unbounded and
+    /// every cache scan / defaults flush paid for it).
+    private static let diskCacheLimit = 50 * 1024 * 1024
+    private static let trimQueue = DispatchQueue(
+        label: "bnc-cover-trim", qos: .utility)
+    private nonisolated(unsafe) static var lastTrim: Date?
+
+    private static func trimDiskCacheIfNeeded() {
+        let now = Date()
+        if let lastTrim, now.timeIntervalSince(lastTrim) < 60 { return }
+        lastTrim = now
+        trimQueue.async {
+            guard let dir = FileManager.default.urls(
+                for: .cachesDirectory, in: .userDomainMask).first,
+                  let files = try? FileManager.default.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
+            else { return }
+            var covers: [(url: URL, size: Int, modified: Date)] = []
+            var total = 0
+            for file in files where file.lastPathComponent.hasPrefix("bnc-cover-") {
+                let values = try? file.resourceValues(
+                    forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let size = values?.fileSize ?? 0
+                total += size
+                covers.append((file, size, values?.contentModificationDate ?? .distantPast))
+            }
+            guard total > diskCacheLimit else { return }
+            for cover in covers.sorted(by: { $0.modified < $1.modified }) {
+                if total <= diskCacheLimit { break }
+                try? FileManager.default.removeItem(at: cover.url)
+                total -= cover.size
+            }
+        }
     }
 
     private static func downscaled(_ data: Data) -> UIImage? {

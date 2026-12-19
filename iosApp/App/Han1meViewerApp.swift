@@ -13,15 +13,53 @@ final class SearchFieldState: ObservableObject {
     @Published var activationRequest = UUID()
 }
 
+/// Boot rescue card state, timer-driven from App init on the
+/// main queue. The previous onAppear Tasks never ran when the
+/// root produced no visible frame, so the card never appeared
+/// during a white-screen boot.
+final class BootRescueState: ObservableObject {
+    @Published private(set) var show = false
+    private var dismissed = false
+
+    init(launchSite: AppSite) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, !self.dismissed,
+                  AppDomain.visibleHomeSite != launchSite,
+                  AppDomain.currentSite == launchSite else { return }
+            self.show = true
+        }
+        // Hide once the home is visible or the user switched away.
+        for delay in stride(from: 3.0, through: 30.0, by: 1.0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.show else { return }
+                if AppDomain.visibleHomeSite == launchSite
+                    || AppDomain.currentSite != launchSite {
+                    self.show = false
+                }
+            }
+        }
+    }
+
+    func dismiss() {
+        dismissed = true
+        show = false
+    }
+}
+
 @main
 struct Han1meViewerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var sharedEnvironment = Self.makeEnvironment()
+    /// Built after the first frame renders (see onAppear):
+    /// constructing the Kotlin environment (database, HTTP
+    /// client, repositories) synchronously in App init kept
+    /// the launch screen / a blank window up and starved
+    /// every boot timer. Nil renders the boot placeholder.
+    @State private var sharedEnvironment: SharedAppEnvironment?
     @State private var siteGeneration = UUID()
     /// Site the current environment / view tree was built for.
     /// Passed down explicitly so home data, menu checkmark and
     /// environment always describe the same site.
-    @State private var activeSite = AppDomain.resolveLaunchSite()
+    @State private var activeSite: AppSite
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
 
     private static func makeEnvironment() -> SharedAppEnvironment {
@@ -39,7 +77,7 @@ struct Han1meViewerApp: App {
     /// has not marked itself visible shortly after launch, so a
     /// blank container still offers a way out (switch site)
     /// instead of a pure white lock-in.
-    @State private var showBootRescue = false
+    @StateObject private var bootRescue: BootRescueState
 
     /// Launch watchdog: if the launch site's home has not
     /// reached a visible loaded/failed state within 3s, the
@@ -76,8 +114,16 @@ struct Han1meViewerApp: App {
         prefetchTask?.cancel()
         let current = AppDomain.currentSite
         prefetchTask = Task(priority: .background) {
-            // Let the current site's own home load settle first.
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            // Only after the current home is actually visible,
+            // plus a 10s settle: prefetching during boot/switch
+            // competed with the first frame and snapshot writes.
+            var waited = 0
+            while AppDomain.visibleHomeSite != current, waited < 60 {
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                waited += 1
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
             for site in AppSite.allCases where site != current {
                 if Task.isCancelled { return }
                 if HomeSnapshotCache.shared.isFresh(for: site) { continue }
@@ -197,6 +243,15 @@ struct Han1meViewerApp: App {
 
     @ViewBuilder
     private func tabContent(_ tab: BottomTab) -> some View {
+        if let sharedEnvironment {
+            tabContent(tab, environment: sharedEnvironment)
+        } else {
+            bootPlaceholder
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(_ tab: BottomTab, environment sharedEnvironment: SharedAppEnvironment) -> some View {
         switch tab {
         case .home:
             HomeView(environment: sharedEnvironment, site: activeSite, isLaunchSite: isLaunchSite)
@@ -227,15 +282,31 @@ struct Han1meViewerApp: App {
     init() {
         CrashReporter.install()
         Self.configureImagePipeline()
+        let launchSite = AppDomain.resolveLaunchSite()
+        _activeSite = State(initialValue: launchSite)
+        // Rescue timer starts in init on the main queue, not in
+        // a view's onAppear: a root that never renders must
+        // still surface the rescue card.
+        _bootRescue = StateObject(wrappedValue: BootRescueState(launchSite: launchSite))
+    }
+
+    private var bootPlaceholder: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text("正在打开 \(activeSite.displayName)…")
+                .font(.headline)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
     }
 
     private static func configureImagePipeline() {
         var config = ImagePipeline.Configuration.withDataCache(
             name: "com.github.kean.Nuke.Cache",
-            sizeLimit: 200 * 1024 * 1024
+            sizeLimit: 100 * 1024 * 1024
         )
         let imageCache = ImageCache.shared
-        imageCache.costLimit = 100 * 1024 * 1024
+        imageCache.costLimit = 50 * 1024 * 1024
         imageCache.countLimit = 250
         config.imageCache = imageCache
         config.isDecompressionEnabled = true
@@ -246,8 +317,12 @@ struct Han1meViewerApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                rootView
-                if showBootRescue {
+                if sharedEnvironment == nil {
+                    bootPlaceholder
+                } else {
+                    rootView
+                }
+                if bootRescue.show {
                     bootRescueCard
                 }
             }
@@ -255,26 +330,20 @@ struct Han1meViewerApp: App {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Paint the entire scene, but let controls respect its safe areas.
                 .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-                .environment(\.searchFeature, sharedEnvironment.searchFeature())
+                .environment(\.searchFeature, sharedEnvironment?.searchFeature())
                 .onAppear {
-                    DownloadManager.shared.configure(environment: sharedEnvironment)
-                    WatchedStateStore.shared.configure(environment: sharedEnvironment)
                     AppLogger.log("app launched ios=\(UIDevice.current.systemVersion)")
                     startLaunchWatchdog()
                     startIdlePrefetch()
-                    Task { @MainActor in
-                        for _ in 0..<24 {
-                            try? await Task.sleep(nanoseconds: 500_000_000)
-                            if AppDomain.visibleHomeSite == activeSite {
-                                showBootRescue = false
-                                return
-                            }
+                    // Environment + download/watched configuration
+                    // after the first frame, never on the boot path.
+                    DispatchQueue.main.async {
+                        if sharedEnvironment == nil {
+                            sharedEnvironment = Self.makeEnvironment()
                         }
-                    }
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 2_500_000_000)
-                        if AppDomain.visibleHomeSite != activeSite {
-                            showBootRescue = true
+                        if let sharedEnvironment {
+                            DownloadManager.shared.configure(environment: sharedEnvironment)
+                            WatchedStateStore.shared.configure(environment: sharedEnvironment)
                         }
                     }
                 }
@@ -282,7 +351,7 @@ struct Han1meViewerApp: App {
                     // Switch sites in place: rebuild the environment and the
                     // whole view tree for the new site without restarting.
                     // Per-site cookies/history stay isolated in storage.
-                    showBootRescue = false
+                    bootRescue.dismiss()
                     deepLinkedVideo = nil
                     searchState.launchRequest = nil
                     for controller in [homeTabBarVisibility, mineTabBarVisibility,
@@ -295,8 +364,10 @@ struct Han1meViewerApp: App {
                     activeSite = AppDomain.currentSite
                     sharedEnvironment = Self.makeEnvironment()
                     siteGeneration = UUID()
-                    DownloadManager.shared.configure(environment: sharedEnvironment)
-                    WatchedStateStore.shared.configure(environment: sharedEnvironment)
+                    if let sharedEnvironment {
+                        DownloadManager.shared.configure(environment: sharedEnvironment)
+                        WatchedStateStore.shared.configure(environment: sharedEnvironment)
+                    }
                     startIdlePrefetch()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: SearchNavigationCenter.requestNotification)) { notification in
@@ -309,18 +380,20 @@ struct Han1meViewerApp: App {
                 }
                 .sheet(item: $deepLinkedVideo) { item in
                     CompatibleNavigationStack {
-                        VideoDetailView(
-                            videoCode: item.videoCode,
-                            videoFeature: sharedEnvironment.videoFeature(),
-                            commentFeature: sharedEnvironment.commentFeature()
-                        )
+                        if let sharedEnvironment {
+                            VideoDetailView(
+                                videoCode: item.videoCode,
+                                videoFeature: sharedEnvironment.videoFeature(),
+                                commentFeature: sharedEnvironment.commentFeature()
+                            )
+                        }
                     }
                     .environment(\.tabBarVisibility, nil)
                     .presentationDragIndicator(.visible)
                 }
                 .modifier(
                     CloudflareChallengePresenter(
-                        cloudflareFeature: sharedEnvironment.cloudflareFeature()
+                        cloudflareFeature: sharedEnvironment?.cloudflareFeature()
                     )
                 )
         }
@@ -339,12 +412,12 @@ struct Han1meViewerApp: App {
                 .multilineTextAlignment(.center)
             ForEach(AppSite.allCases.filter { $0 != activeSite }.prefix(4)) { site in
                 Button(site.displayName) {
-                    showBootRescue = false
+                    bootRescue.dismiss()
                     AppDomain.applySite(site)
                 }
                 .buttonStyle(.borderedProminent)
             }
-            Button("继续等待") { showBootRescue = false }
+            Button("继续等待") { bootRescue.dismiss() }
                 .buttonStyle(.bordered)
         }
         .padding(24)
@@ -399,7 +472,7 @@ struct Han1meViewerApp: App {
                 AnyView(
                     tabContent(tab)
                         .environment(\.tabBarVisibility, tabBarVisibility(for: tab))
-                        .environment(\.searchFeature, sharedEnvironment.searchFeature())
+                        .environment(\.searchFeature, sharedEnvironment?.searchFeature())
                         .tint(.red)
                 )
             }
@@ -722,6 +795,7 @@ private struct UIKitTabBarContainer: UIViewControllerRepresentable {
                     expandedBottomInset = 0
                 }
             }
+            tabBarController.view.backgroundColor = .systemBackground
             if !didConfigure {
                 didConfigure = true
                 tabBarController.delegate = self
@@ -753,6 +827,20 @@ private struct UIKitTabBarContainer: UIViewControllerRepresentable {
             }
             for tab in container.visibleTabs {
                 tabsByTab[tab]?.title = container.showLabels ? tab.title : ""
+            }
+            // Fallback: a container with no selected tab renders
+            // blank; pin home (or the first tab) and force a
+            // layout pass after this update settles.
+            if tabBarController.selectedTab == nil {
+                tabBarController.selectedTab = tabsByTab[.home] ?? desiredTabs.first
+                if currentSelected != .home, tabsByTab[.home] != nil {
+                    currentSelected = .home
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.tabBarController.view.setNeedsLayout()
+                self.tabBarController.view.layoutIfNeeded()
             }
 
             // Only a changed SwiftUI selection is programmatic

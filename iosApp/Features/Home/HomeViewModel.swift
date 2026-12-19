@@ -86,18 +86,14 @@ final class HomeViewModel: ObservableObject {
         self.homeFeature = homeFeature
         self.site = site
         self.isLaunchSite = isLaunchSite
-        // Snapshot-first: a cached home (kept alive for recent sites,
-        // persisted for the rest) renders immediately on site switch;
-        // loadIfNeeded then refreshes it in the background instead of
-        // parking the switch on a spinner.
-        if let cached = HomeSnapshotCache.shared.snapshot(for: site),
+        // Memory snapshot only in init: decoding the persisted
+        // snapshot synchronously here blocked the first frame
+        // (bloated UserDefaults blobs made boot white for 10s+).
+        // loadIfNeeded loads the persisted snapshot in the
+        // background and renders it when it lands.
+        if let cached = HomeSnapshotCache.shared.memorySnapshot(for: site),
            cached.hasContent {
             state = .loaded(cached)
-            // No markSiteHomeLoaded here: init rendering a
-            // snapshot is not proof the home reached the screen
-            // (white-screen launches cleared their own pending
-            // marker). HomeView marks it on its first visible
-            // loaded/failed frame.
         }
     }
 
@@ -109,7 +105,28 @@ final class HomeViewModel: ObservableObject {
 
     func loadIfNeeded() {
         switch state {
-        case .idle, .failed:
+        case .idle:
+            didStartInitialRefresh = true
+            state = .loading
+            let generation = beginLoad()
+            let site = self.site
+            HomeSnapshotCache.shared.loadPersisted(for: site) { [weak self] cached in
+                guard let self, generation == self.loadGeneration,
+                      AppDomain.currentSite == site else { return }
+                if let cached, cached.hasContent {
+                    self.state = .loaded(cached)
+                    if !HomeSnapshotCache.shared.isFresh(for: site) {
+                        self.loadTask = Task { [weak self] in
+                            await self?.loadHome(generation: generation)
+                        }
+                    }
+                } else {
+                    self.loadTask = Task { [weak self] in
+                        await self?.loadHome(generation: generation)
+                    }
+                }
+            }
+        case .failed:
             didStartInitialRefresh = true
             load()
         case .loading:
@@ -488,11 +505,12 @@ struct HomeVideoRow: Identifiable, Equatable, Codable {
 }
 
 
-/// Per-site home snapshot cache: the last loaded home for every site
-/// persists (UserDefaults JSON) so switching sites renders content
-/// immediately and refreshes behind it; the three most recent sites
-/// also stay resident in memory. Idle prefetch fills this for the
-/// other sites, so a switch is normally a cache hit either way.
+/// Per-site home snapshot cache: the last loaded home for every
+/// site persists as a Caches file (never UserDefaults — bloated
+/// defaults blobs blocked boot) so switching renders content
+/// immediately and refreshes behind it; the three most recent
+/// sites also stay resident in memory. Encode/decode run on a
+/// background queue; nothing here touches the main thread.
 final class HomeSnapshotCache: @unchecked Sendable {
     static let shared = HomeSnapshotCache()
 
@@ -500,6 +518,11 @@ final class HomeSnapshotCache: @unchecked Sendable {
     /// switch and is skipped by idle prefetch.
     static let freshInterval: TimeInterval = 10 * 60
     private static let memoryLimit = 3
+    /// Per-site persisted cap. Larger homes stay memory-only.
+    private static let maxPersistedBytes = 512 * 1024
+    private static let maxSections = 64
+    private static let maxVideos = 8192
+    private static let maxAge: TimeInterval = 30 * 24 * 60 * 60
 
     private struct Entry: Codable {
         let storedAt: Date
@@ -509,45 +532,132 @@ final class HomeSnapshotCache: @unchecked Sendable {
     private let lock = NSLock()
     private var memory: [AppSite: Entry] = [:]
     private var recency: [AppSite] = []
+    private let ioQueue = DispatchQueue(
+        label: "home-snapshot-cache.io", qos: .utility)
+    private var didPurgeLegacyDefaults = false
 
-    private func defaultsKey(for site: AppSite) -> String {
-        // 糖心Vlog switched from the third-party static index to the
-        // official API: pre-switch snapshots carry old sections/ids
-        // that no longer resolve, so they must never render again.
-        site == .tangxin
-            ? "home_snapshot_cache.\(site.rawValue).official-v4"
-            : "home_snapshot_cache.\(site.rawValue)"
+    private func fileURL(for site: AppSite) -> URL? {
+        guard let caches = FileManager.default.urls(
+            for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let name = site == .tangxin
+            ? "home-snapshot-\(site.rawValue)-official-v4.json"
+            : "home-snapshot-\(site.rawValue).json"
+        return caches.appendingPathComponent("home-snapshots", isDirectory: true)
+            .appendingPathComponent(name)
     }
 
-    func snapshot(for site: AppSite) -> HomeScreenSnapshot? {
-        entry(for: site)?.snapshot
+    /// Legacy snapshots lived in UserDefaults; deleting those
+    /// (potentially multi-MB) blobs is itself slow, so purge
+    /// them once, off the main thread.
+    private func purgeLegacyDefaultsIfNeeded() {
+        lock.lock()
+        let needed = !didPurgeLegacyDefaults
+        didPurgeLegacyDefaults = true
+        lock.unlock()
+        guard needed else { return }
+        ioQueue.async {
+            for site in AppSite.allCases {
+                let key = site == .tangxin
+                    ? "home_snapshot_cache.\(site.rawValue).official-v4"
+                    : "home_snapshot_cache.\(site.rawValue)"
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+
+    /// Memory-only, safe on the main thread.
+    func memorySnapshot(for site: AppSite) -> HomeScreenSnapshot? {
+        purgeLegacyDefaultsIfNeeded()
+        lock.lock()
+        defer { lock.unlock() }
+        guard let cached = memory[site] else { return nil }
+        if isSane(cached, for: site) {
+            touchLocked(site)
+            return cached.snapshot
+        }
+        memory.removeValue(forKey: site)
+        recency.removeAll { $0 == site }
+        return nil
     }
 
     func isFresh(for site: AppSite) -> Bool {
-        guard let entry = entry(for: site) else { return false }
-        return Date().timeIntervalSince(entry.storedAt) < Self.freshInterval
+        lock.lock()
+        let storedAt = memory[site]?.storedAt
+        lock.unlock()
+        if let storedAt {
+            return Date().timeIntervalSince(storedAt) < Self.freshInterval
+        }
+        guard let url = fileURL(for: site),
+              let modified = try? FileManager.default
+                .attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+        else { return false }
+        return Date().timeIntervalSince(modified) < Self.freshInterval
     }
 
-    /// Persisted snapshots are decoded synchronously on the main
-    /// actor at home creation, so a corrupt or bloated entry must
-    /// never be decoded (or re-decoded every launch): oversized
-    /// data is dropped unread, and a decoded entry that fails
-    /// structural sanity is evicted instead of rendering.
-    private static let maxPersistedBytes = 2 * 1024 * 1024
-    private static let maxSections = 256
-    private static let maxVideos = 8192
-    private static let maxAge: TimeInterval = 30 * 24 * 60 * 60
+    /// Background decode of the persisted snapshot; completion
+    /// runs on the main queue. Oversized / insane entries are
+    /// evicted unread so no launch decodes them again.
+    func loadPersisted(
+        for site: AppSite,
+        completion: @escaping (HomeScreenSnapshot?) -> Void
+    ) {
+        purgeLegacyDefaultsIfNeeded()
+        if let cached = memorySnapshot(for: site) {
+            completion(cached)
+            return
+        }
+        guard let url = fileURL(for: site) else {
+            completion(nil)
+            return
+        }
+        ioQueue.async { [weak self] in
+            var result: HomeScreenSnapshot?
+            if let size = (try? FileManager.default
+                .attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil,
+               size <= Self.maxPersistedBytes,
+               let data = try? Data(contentsOf: url),
+               let decoded = try? JSONDecoder().decode(Entry.self, from: data),
+               let self, self.isSane(decoded, for: site) {
+                self.lock.lock()
+                self.memory[site] = decoded
+                self.touchLocked(site)
+                self.lock.unlock()
+                result = decoded.snapshot
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    func store(_ snapshot: HomeScreenSnapshot, for site: AppSite) {
+        guard snapshot.hasContent, snapshot.siteRawValue == site.rawValue else { return }
+        purgeLegacyDefaultsIfNeeded()
+        let entry = Entry(storedAt: Date(), snapshot: snapshot)
+        lock.lock()
+        memory[site] = entry
+        touchLocked(site)
+        lock.unlock()
+        guard let url = fileURL(for: site) else { return }
+        ioQueue.async {
+            guard let data = try? JSONEncoder().encode(entry),
+                  data.count <= Self.maxPersistedBytes else { return }
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
 
     private func isSane(_ entry: Entry, for site: AppSite) -> Bool {
         let age = Date().timeIntervalSince(entry.storedAt)
         guard age >= -60, age <= Self.maxAge else { return false }
-        // Cross-site guard: a snapshot recorded for another site
-        // (or an old one with no site recorded) never renders
-        // under this site; entry-only snapshots are evicted too.
         guard entry.snapshot.siteRawValue == site.rawValue,
               entry.snapshot.hasContent else { return false }
         let sections = entry.snapshot.sections
-        guard sections.count <= 64 else { return false }
+        guard sections.count <= Self.maxSections else { return false }
         var keys = Set<String>()
         var videoCount = 0
         for section in sections {
@@ -572,57 +682,7 @@ final class HomeSnapshotCache: @unchecked Sendable {
         return true
     }
 
-    func store(_ snapshot: HomeScreenSnapshot, for site: AppSite) {
-        guard snapshot.hasContent, snapshot.siteRawValue == site.rawValue else { return }
-        let entry = Entry(storedAt: Date(), snapshot: snapshot)
-        lock.lock()
-        memory[site] = entry
-        touchLocked(site)
-        lock.unlock()
-        if let data = try? JSONEncoder().encode(entry),
-           data.count <= Self.maxPersistedBytes {
-            UserDefaults.standard.set(data, forKey: defaultsKey(for: site))
-        }
-    }
-
-    private func entry(for site: AppSite) -> Entry? {
-        lock.lock()
-        if let cached = memory[site] {
-            if isSane(cached, for: site) {
-                touchLocked(site)
-                lock.unlock()
-                return cached
-            }
-            // Cross-site / entry-only memory snapshot: evict.
-            memory.removeValue(forKey: site)
-            recency.removeAll { $0 == site }
-            lock.unlock()
-            UserDefaults.standard.removeObject(forKey: defaultsKey(for: site))
-            return nil
-        }
-        lock.unlock()
-        let key = defaultsKey(for: site)
-        guard let data = UserDefaults.standard.data(forKey: key) else {
-            return nil
-        }
-        guard data.count <= Self.maxPersistedBytes,
-              let decoded = try? JSONDecoder().decode(Entry.self, from: data),
-              isSane(decoded, for: site) else {
-            // Bad snapshot: evict it so no later launch decodes it
-            // again; the home simply loads fresh (or fails cleanly
-            // into the error state / launch fallback).
-            UserDefaults.standard.removeObject(forKey: key)
-            return nil
-        }
-        lock.lock()
-        memory[site] = decoded
-        touchLocked(site)
-        lock.unlock()
-        return decoded
-    }
-
-    /// Caller must hold the lock. Keeps only the most recent sites
-    /// resident; evicted snapshots remain on disk.
+    /// Caller must hold the lock.
     private func touchLocked(_ site: AppSite) {
         recency.removeAll { $0 == site }
         recency.append(site)

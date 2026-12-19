@@ -202,7 +202,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
 }
 
 struct CloudflareChallengePresenter: ViewModifier {
-    let cloudflareFeature: CloudflareFeature
+    let cloudflareFeature: CloudflareFeature?
 
     @StateObject private var presenter = CloudflareTopMostPresenter()
 
@@ -212,6 +212,7 @@ struct CloudflareChallengePresenter: ViewModifier {
                 let url = (notification.userInfo?[CloudflareChallengeCenter.urlKey] as? URL)
                     ?? URL(string: AppDomain.cloudflareChallengeURL)
                 guard let url else { return }
+                guard let cloudflareFeature else { return }
                 presenter.present(url: url, cloudflareFeature: cloudflareFeature)
             }
     }

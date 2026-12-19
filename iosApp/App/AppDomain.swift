@@ -13,6 +13,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     case avtoday
     case jable
     case tangtoutiao
+    case missav
     case asmrhoney
 
     var id: String { rawValue }
@@ -26,6 +27,7 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .avtoday: return "AVToday"
         case .jable: return "Jable"
         case .tangtoutiao: return "汤头条"
+        case .missav: return "MissAV"
         case .asmrhoney: return "ASMRHoney"
         }
     }
@@ -82,6 +84,12 @@ enum AppSite: String, CaseIterable, Identifiable {
                 ("tangttiao.cc", "https://tangttiao.cc", "默认"),
                 ("m.tangttiao.cc", "https://m.tangttiao.cc", "备用"),
             ]
+        case .missav:
+            return [
+                ("missav.fans", "https://missav.fans", "默认"),
+                ("missav.media", "https://missav.media", "备用"),
+                ("missav.mrst.one", "https://missav.mrst.one", "备用"),
+            ]
         case .asmrhoney:
             // ASMRHoney: static JSON catalogue, single verified
             // domain (www does not answer).
@@ -100,6 +108,9 @@ enum AppSite: String, CaseIterable, Identifiable {
         if self == .tangxin {
             return "https://txxkl7s60j.com/favicon.png"
         }
+        // MissAV's favicon is not a usable square logo; the site ships
+        // a dedicated square logo asset.
+        if self == .missav { return "https://missav.fans/missav/logo-square.png" }
         return defaultBaseURL + "/favicon.ico"
     }
 
@@ -113,6 +124,7 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .porn91: return "login.php"
         case .avtoday: return nil
         case .jable, .tangtoutiao, .asmrhoney: return nil
+        case .missav: return "cn/login"
         }
     }
 
@@ -129,7 +141,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     /// that needs the in-app WebView verification flow.
     var mayRequireCloudflareVerification: Bool {
         switch self {
-        case .hanime1, .avtoday, .jable: return true
+        case .hanime1, .avtoday, .jable, .missav: return true
         case .pornhub, .tangxin, .porn91, .tangtoutiao, .asmrhoney: return false
         }
     }
@@ -157,7 +169,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     var supportsComments: Bool {
         switch self {
         case .hanime1, .pornhub, .porn91: return true
-        case .tangxin, .avtoday, .jable, .tangtoutiao, .asmrhoney: return false
+        case .tangxin, .avtoday, .jable, .tangtoutiao, .missav, .asmrhoney: return false
         }
     }
 
@@ -211,7 +223,7 @@ enum AppDomain {
         if let site = AppSite(rawValue: stored) {
             return site
         }
-        // Removed sites (missav / tangxin2) or unknown values:
+        // Removed site (tangxin2) or unknown values:
         // land on the last site that loaded, else Hanime1 — never
         // boot into a site that no longer exists.
         if let raw = UserDefaults.standard.string(forKey: lastSuccessfulSiteKey),
@@ -245,7 +257,9 @@ enum AppDomain {
             // written at launch, so the first restart re-entered
             // the dead site and only the second fell back.
             UserDefaults.standard.set(site.rawValue, forKey: launchHomePendingSiteKey)
-            UserDefaults.standard.synchronize()
+            // No synchronize(): it flushes the whole defaults
+            // domain on the main thread and can stall the switch /
+            // first frame; the system persists asynchronously.
             NotificationCenter.default.post(name: siteChangedNotification, object: nil)
         }
         pendingApplyWorkItem = item
@@ -293,11 +307,10 @@ enum AppDomain {
             defaults.set(site.rawValue, forKey: currentSiteKey)
         }
         // Persist the resolved site too: a stored removed-site
-        // raw value (missav / tangxin2) must not linger as
+        // raw value (tangxin2) must not linger as
         // current_site behind the fallback.
         defaults.set(site.rawValue, forKey: currentSiteKey)
         defaults.set(site.rawValue, forKey: launchHomePendingSiteKey)
-        defaults.synchronize()
         scheduleLaunchWatchdog(launchSite: site)
         return site
     }
@@ -594,6 +607,8 @@ enum AppDomain {
             return URL(string: "\(currentBaseURL)/videos/\(encoded)/")
         case .tangtoutiao:
             return URL(string: "\(currentBaseURL)/video/\(encoded)/")
+        case .missav:
+            return URL(string: "\(currentBaseURL)/cn/\(encoded)")
         case .asmrhoney:
             // Audio tracks carry an "audio:" code prefix and share
             // the site's audio library page.
@@ -665,7 +680,9 @@ enum BottomTab: String, CaseIterable, Identifiable, Hashable {
     /// Main-capsule cap (search's separate button does not count).
     static let maxVisible = 4
     static let defaultOrder: [BottomTab] = [.home, .history, .favorites, .mine]
-    static let defaultHidden: Set<BottomTab> = [.favorites, .history]
+    /// First-run default: history and favorites shown. A stored
+    /// hidden list (user toggled) is respected as-is.
+    static let defaultHidden: Set<BottomTab> = []
 
     static func parseOrder(_ raw: String) -> [BottomTab] {
         // Stored orders from before the separate search button may

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Han1meShared
 
 struct HomeView: View {
@@ -27,6 +28,11 @@ struct HomeView: View {
     /// don't each trigger a second layout pass + duplicate image resize
     /// when scrolling into view on iPad.
     @State private var viewportWidth: CGFloat = 0
+    /// True only while this home's view is in a window. The
+    /// visible marker requires it: onAppear alone fired for
+    /// off-screen / torn-down trees during white-screen boots,
+    /// clearing the very marker the watchdog needed.
+    @State private var isInWindow = false
 
     /// The site this home instance was built for, passed in with
     /// the environment so menu checkmark, loading label and data
@@ -89,6 +95,10 @@ struct HomeView: View {
                 .task {
                     viewModel.loadIfNeeded()
                 }
+                .background(WindowVisibilityProbe { inWindow in
+                    isInWindow = inWindow
+                    if inWindow { markHomeVisibleIfRendered() }
+                })
                 .onAppear { markHomeVisibleIfRendered() }
                 .onChange(of: homeRenderedKind) { _, _ in
                     markHomeVisibleIfRendered()
@@ -115,6 +125,7 @@ struct HomeView: View {
     /// completion let white-screen launches erase the very
     /// marker the next launch needed to fall back.
     private func markHomeVisibleIfRendered() {
+        guard isInWindow else { return }
         switch viewModel.state {
         case .loaded:
             AppDomain.markHomeVisible(site)
@@ -1067,6 +1078,40 @@ private struct HomeLazyCategorySection: View {
             }
             HomeLazyLoadGate.release()
             isLoading = false
+        }
+    }
+}
+
+
+/// Reports whether the hosting view is actually in a window
+/// (didMoveToWindow), so "visible" means on screen, not merely
+/// appeared in a detached SwiftUI tree.
+private struct WindowVisibilityProbe: UIViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    final class ProbeView: UIView {
+        var onChange: ((Bool) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            let inWindow = window != nil
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange?(inWindow)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onChange = onChange
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.onChange = onChange
+        if uiView.window != nil {
+            DispatchQueue.main.async { onChange(true) }
         }
     }
 }
