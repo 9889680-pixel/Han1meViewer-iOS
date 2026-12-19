@@ -9,7 +9,6 @@ enum AppSite: String, CaseIterable, Identifiable {
     case hanime1
     case pornhub
     case tangxin
-    case tangxinvlog
     case porn91 = "91porn"
     case avtoday
     case jable
@@ -25,7 +24,6 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .hanime1: return "Hanime1"
         case .pornhub: return "Pornhub"
         case .tangxin: return "糖心Vlog"
-        case .tangxinvlog: return "糖心VLOG"
         case .porn91: return "91Porn"
         case .avtoday: return "AVToday"
         case .jable: return "Jable"
@@ -52,7 +50,7 @@ enum AppSite: String, CaseIterable, Identifiable {
                 ("www.pornhub.com", "https://www.pornhub.com", "备用"),
                 ("pornhub.com", "https://pornhub.com", "备用"),
             ]
-        case .tangxin, .tangxinvlog:
+        case .tangxin:
             // 糖心Vlog official API lines; the repository rotates on
             // failure and remembers the line that answered.
             return [
@@ -127,7 +125,7 @@ enum AppSite: String, CaseIterable, Identifiable {
             return "https://91md.me/template/ym005_pc/images/logo.png"
         }
         // 糖心Vlog API lines serve no favicon; use the web front's icon.
-        if self == .tangxin || self == .tangxinvlog {
+        if self == .tangxin {
             return "https://txxkl7s60j.com/favicon.png"
         }
         return defaultBaseURL + "/favicon.ico"
@@ -139,7 +137,7 @@ enum AppSite: String, CaseIterable, Identifiable {
         switch self {
         case .hanime1: return "login"
         case .pornhub: return "login"
-        case .tangxin, .tangxinvlog: return nil
+        case .tangxin: return nil
         case .porn91: return "login.php"
         case .avtoday: return nil
         case .jable, .tangtoutiao, .tangxin2, .asmrhoney: return nil
@@ -161,7 +159,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     var mayRequireCloudflareVerification: Bool {
         switch self {
         case .hanime1, .avtoday, .jable, .missav: return true
-        case .pornhub, .tangxin, .tangxinvlog, .porn91, .tangtoutiao, .tangxin2, .asmrhoney: return false
+        case .pornhub, .tangxin, .porn91, .tangtoutiao, .tangxin2, .asmrhoney: return false
         }
     }
 
@@ -188,7 +186,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     var supportsComments: Bool {
         switch self {
         case .hanime1, .pornhub, .porn91: return true
-        case .tangxin, .tangxinvlog, .avtoday, .jable, .tangtoutiao, .missav, .tangxin2, .asmrhoney: return false
+        case .tangxin, .avtoday, .jable, .tangtoutiao, .missav, .tangxin2, .asmrhoney: return false
         }
     }
 
@@ -233,7 +231,12 @@ enum AppDomain {
         // A stored raw value for a site that no longer exists falls
         // back to Hanime1 instead of leaving the app on a blank site;
         // the removed site's local data stays orphaned, not cleared.
-        AppSite(rawValue: UserDefaults.standard.string(forKey: currentSiteKey) ?? "")
+        // 糖心VLOG standalone site was removed; land its users on
+        // the main 糖心Vlog site instead of Hanime1.
+        if UserDefaults.standard.string(forKey: currentSiteKey) == "tangxinvlog" {
+            return .tangxin
+        }
+        return AppSite(rawValue: UserDefaults.standard.string(forKey: currentSiteKey) ?? "")
             ?? .hanime1
     }
 
@@ -455,7 +458,7 @@ enum AppDomain {
             return parts.url
         case .pornhub:
             return URL(string: "\(currentBaseURL)/view_video.php?viewkey=\(encoded)")
-        case .tangxin, .tangxinvlog:
+        case .tangxin:
             // Official web front; detail ids are not web paths.
             return URL(string: "https://txxkl7s60j.com/#/home")
         case .porn91:

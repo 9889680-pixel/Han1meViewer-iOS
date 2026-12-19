@@ -128,11 +128,7 @@ struct Han1meViewerApp: App {
     private func tabContent(_ tab: BottomTab) -> some View {
         switch tab {
         case .home:
-            if AppDomain.currentSite == .tangxinvlog {
-                VlogFeedView(environment: sharedEnvironment)
-            } else {
-                HomeView(environment: sharedEnvironment)
-            }
+            HomeView(environment: sharedEnvironment)
         case .mine:
             MineView(environment: sharedEnvironment)
         case .search:

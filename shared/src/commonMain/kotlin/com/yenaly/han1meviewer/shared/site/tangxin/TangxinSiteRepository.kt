@@ -74,12 +74,10 @@ class TangxinSiteRepository(
     sessionStore: SessionStore,
     override val baseUrl: String = DEFAULT_BASE_URL,
     client: HttpClient? = null,
-    /** 糖心VLOG standalone site: short-canvas feed only. */
-    private val vlogOnly: Boolean = false,
     private val preferencesStore: PreferencesStore? = null,
 ) : SiteContentRepository {
 
-    override val siteId: SiteId = if (vlogOnly) SiteId.TangxinVlog else SiteId.Tangxin
+    override val siteId: SiteId = SiteId.Tangxin
 
     private val cookieBridge = KtorCookieBridge(sessionStore)
     private val injectedClient: HttpClient? = client
@@ -108,27 +106,12 @@ class TangxinSiteRepository(
     private var cachedChannelsAt: Long = 0L
 
     override suspend fun home(requireSession: Boolean): HomePage {
-        if (vlogOnly) {
-            // Standalone VLOG site: the home tab is a vertical feed
-            // in the UI layer; this single section backs the snapshot
-            // cache and idle prefetch.
-            val items = searchMovies(vlogParams(1), 1).items
-            return HomePage(
-                csrfToken = null,
-                avatarUrl = null,
-                username = null,
-                banners = emptyList(),
-                sections = listOf(HomeSection(key = "VLOG|$GENRE_VLOG", title = "VLOG", items = items)),
-                userId = null,
-            )
-        }
         val channels = loadChannels()
         // Official layout: the default channel （精选） columns in
         // server order, each a two-column grid in the UI layer,
         // then the remaining channels （最新/原创/网黄/福利姬/典藏/
         // AV/国产） as entry shelves in official channel order,
-        // lazy-loaded on scroll. VLOG lives on its own site now,
-        // no shelf here.
+        // lazy-loaded on scroll.
         val sections = channels.firstOrNull()?.sections.orEmpty().map { section ->
             HomeSection(
                 key = "${section.title}|sec:${section.channelId}:${section.id}",
@@ -169,12 +152,6 @@ class TangxinSiteRepository(
     }
 
     override suspend fun catalog(): SiteCatalog {
-        if (vlogOnly) {
-            return SiteCatalog(
-                categories = listOf(SiteCatalogOption("VLOG", GENRE_VLOG)),
-                homeSections = listOf(SiteCatalogOption("VLOG", "VLOG|$GENRE_VLOG")),
-            )
-        }
         val channels = loadChannels()
         return SiteCatalog(
             // Official order: channels first （精选/最新/原创/网黄/

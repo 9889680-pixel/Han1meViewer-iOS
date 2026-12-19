@@ -100,12 +100,6 @@ class SharedAppEnvironment(
         SiteId.Tangxin -> SiteRepositories(
             TangxinSiteRepository(sessionStore, baseUrl, httpClient, preferencesStore = preferencesStore)
         )
-        SiteId.TangxinVlog -> SiteRepositories(
-            TangxinSiteRepository(
-                sessionStore, baseUrl, httpClient,
-                vlogOnly = true, preferencesStore = preferencesStore,
-            )
-        )
         SiteId.Porn91 -> SiteRepositories(Porn91SiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.AvToday -> SiteRepositories(AvTodaySiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.Jable -> SiteRepositories(JableSiteRepository(sessionStore, baseUrl, httpClient))

@@ -16,7 +16,6 @@ enum class SiteId(val rawValue: String, val displayName: String) {
     Hanime1("hanime1", "Hanime1"),
     Pornhub("pornhub", "Pornhub"),
     Tangxin("tangxin", "糖心Vlog"),
-    TangxinVlog("tangxinvlog", "糖心VLOG"),
     Porn91("91porn", "91Porn"),
     AvToday("avtoday", "AVToday"),
     Jable("jable", "Jable"),
