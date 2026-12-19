@@ -82,6 +82,14 @@ esac
 
 CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
 
+# The binary wrapper jar is stored base64-encoded in this repo; restore it
+# on first use if the jar itself is missing.
+if [ ! -f "$CLASSPATH" ] && [ -f "$APP_HOME/gradle/wrapper/gradle-wrapper.jar.b64" ] ; then
+    if ! base64 -d "$APP_HOME/gradle/wrapper/gradle-wrapper.jar.b64" > "$CLASSPATH.tmp" 2>/dev/null ; then
+        base64 -D "$APP_HOME/gradle/wrapper/gradle-wrapper.jar.b64" > "$CLASSPATH.tmp"
+    fi
+    mv "$CLASSPATH.tmp" "$CLASSPATH"
+fi
 
 # Determine the Java command to use to start the JVM.
 if [ -n "$JAVA_HOME" ] ; then
