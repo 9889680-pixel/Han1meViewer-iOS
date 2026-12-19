@@ -196,9 +196,7 @@ struct HomeView: View {
                 // scrolled into view instead of a bottom button grid.
                 ForEach(sections) { section in
                     if !section.videos.isEmpty, AppDomain.currentSite == .tangxin {
-                        // 糖心Vlog official layout: each navBlock
-                        // section is a full two-column grid, not a
-                        // horizontal rail.
+                        // 糖心栏目一排横滑，不全部展开；点更多看全量。
                         TangxinHomeSection(section: section, cardWidth: cardWidth, showsMoreLink: showsMoreLink)
                             .equatable()
                     } else if !section.videos.isEmpty {
@@ -557,14 +555,7 @@ private struct TangxinHomeSection: View, Equatable {
             }
             .padding(.horizontal, VideoCardLayoutMetrics.homeSideInset)
 
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: VideoCardLayoutMetrics.spacing, alignment: .top),
-                    GridItem(.flexible(), spacing: VideoCardLayoutMetrics.spacing, alignment: .top),
-                ],
-                alignment: .leading,
-                spacing: 14
-            ) {
+            HomeVideoCardRail(fixedCardWidth: cardWidth) { width in
                 ForEach(section.videos) { video in
                     NavigationLink(value: HomeRoute.video(VideoDetailPreview(
                         videoCode: video.videoCode,
@@ -574,13 +565,12 @@ private struct TangxinHomeSection: View, Equatable {
                         views: video.views,
                         uploadTime: video.uploadTime
                     ))) {
-                        HomeVideoCard(video: video, width: cardWidth)
+                        HomeVideoCard(video: video, width: width)
                             .equatable()
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, VideoCardLayoutMetrics.homeSideInset)
         }
     }
 }
