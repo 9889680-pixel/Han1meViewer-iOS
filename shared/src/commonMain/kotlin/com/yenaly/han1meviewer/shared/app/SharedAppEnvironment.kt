@@ -46,6 +46,7 @@ import com.yenaly.han1meviewer.shared.site.jable.JableSiteRepository
 import com.yenaly.han1meviewer.shared.site.tangtoutiao.TangtoutiaoSiteRepository
 import com.yenaly.han1meviewer.shared.site.missav.MissAvSiteRepository
 import com.yenaly.han1meviewer.shared.site.asmrhoney.AsmrHoneySiteRepository
+import com.yenaly.han1meviewer.shared.site.wbbb.WbbbSiteRepository
 import com.yenaly.han1meviewer.shared.repository.CommentRepository
 import com.yenaly.han1meviewer.shared.repository.FollowingRepository
 import com.yenaly.han1meviewer.shared.repository.HomeRepository
@@ -105,6 +106,7 @@ class SharedAppEnvironment(
         SiteId.Tangtoutiao -> SiteRepositories(TangtoutiaoSiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.MissAv -> SiteRepositories(MissAvSiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.AsmrHoney -> SiteRepositories(AsmrHoneySiteRepository(sessionStore, baseUrl, httpClient))
+        SiteId.Wbbb -> SiteRepositories(WbbbSiteRepository(sessionStore, baseUrl, httpClient))
     }
 
     private val homeRepository: HomeRepository = siteRepositories ?: KtorHomeRepository(

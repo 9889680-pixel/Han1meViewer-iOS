@@ -21,7 +21,8 @@ enum class SiteId(val rawValue: String, val displayName: String) {
     Jable("jable", "Jable"),
     Tangtoutiao("tangtoutiao", "汤头条"),
     MissAv("missav", "MissAV"),
-    AsmrHoney("asmrhoney", "ASMRHoney");
+    AsmrHoney("asmrhoney", "ASMRHoney"),
+    Wbbb("wbbb", "歪比巴卜");
 
     companion object {
         fun fromRawValue(rawValue: String?): SiteId =

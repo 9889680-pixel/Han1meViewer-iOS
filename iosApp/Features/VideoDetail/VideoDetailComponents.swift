@@ -53,7 +53,7 @@ struct AndroidStyleIntroduction: View {
 
             if showsHeavySections && !snapshot.playlistVideos.isEmpty {
                 HorizontalVideoSection(
-                    title: "系列影片",
+                    title: (snapshot.playlistName?.hasPrefix("选集") == true) ? "选集" : "系列影片",
                     subtitle: snapshot.playlistName,
                     videos: snapshot.playlistVideos,
                     showPlaying: true,

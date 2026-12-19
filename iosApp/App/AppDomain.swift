@@ -15,6 +15,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     case tangtoutiao
     case missav
     case asmrhoney
+    case wbbb
 
     var id: String { rawValue }
 
@@ -29,6 +30,7 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .tangtoutiao: return "汤头条"
         case .missav: return "MissAV"
         case .asmrhoney: return "ASMRHoney"
+        case .wbbb: return "歪比巴卜"
         }
     }
 
@@ -96,6 +98,12 @@ enum AppSite: String, CaseIterable, Identifiable {
             return [
                 ("asmrhoney.com", "https://asmrhoney.com", "默认"),
             ]
+        case .wbbb:
+            // 歪比巴卜影视站；域名发布页为 歪比巴卜.com，换域名时
+            // 走自定义镜像。
+            return [
+                ("wbbb1.com", "https://wbbb1.com", "默认"),
+            ]
         }
     }
 
@@ -123,7 +131,7 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .tangxin: return nil
         case .porn91: return "login.php"
         case .avtoday: return nil
-        case .jable, .tangtoutiao, .asmrhoney: return nil
+        case .jable, .tangtoutiao, .asmrhoney, .wbbb: return nil
         case .missav: return "cn/login"
         }
     }
@@ -135,14 +143,14 @@ enum AppSite: String, CaseIterable, Identifiable {
     /// Covers are portrait posters on this site; cards use the portrait
     /// layout instead of cropping posters into 16:9. No current site
     /// needs it; the layout code stays for future portrait-cover sites.
-    var usesPortraitCovers: Bool { false }
+    var usesPortraitCovers: Bool { self == .wbbb }
 
     /// Whether the site is expected to sit behind a Cloudflare challenge
     /// that needs the in-app WebView verification flow.
     var mayRequireCloudflareVerification: Bool {
         switch self {
         case .hanime1, .avtoday, .jable, .missav: return true
-        case .pornhub, .tangxin, .porn91, .tangtoutiao, .asmrhoney: return false
+        case .pornhub, .tangxin, .porn91, .tangtoutiao, .asmrhoney, .wbbb: return false
         }
     }
 
@@ -169,7 +177,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     var supportsComments: Bool {
         switch self {
         case .hanime1, .pornhub, .porn91: return true
-        case .tangxin, .avtoday, .jable, .tangtoutiao, .missav, .asmrhoney: return false
+        case .tangxin, .avtoday, .jable, .tangtoutiao, .missav, .asmrhoney, .wbbb: return false
         }
     }
 
@@ -637,6 +645,10 @@ enum AppDomain {
                 return URL(string: "\(currentBaseURL)/audio/")
             }
             return URL(string: "\(currentBaseURL)/clip/\(encoded)/")
+        case .wbbb:
+            // Episode codes are "<id>-<line>-<ep>".
+            let id = code.split(separator: "-").first.map(String.init) ?? code
+            return URL(string: "\(currentBaseURL)/voddetail/\(id).html")
         }
     }
 

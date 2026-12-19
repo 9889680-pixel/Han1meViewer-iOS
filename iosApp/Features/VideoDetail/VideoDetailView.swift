@@ -345,7 +345,19 @@ struct VideoDetailView: View {
             snapshot: snapshot,
             isFullscreen: $isPlayerFullscreen,
             onProgress: { viewModel.recordPlaybackPosition(seconds: $0) },
-            onPlaybackEnded: { viewModel.recordPlaybackPosition(seconds: 0) },
+            onPlaybackEnded: {
+                viewModel.recordPlaybackPosition(seconds: 0)
+                // Auto next episode: when the detail carries an
+                // episode list （选集 playlist) and a next episode
+                // exists, push it as soon as playback ends.
+                let episodes = snapshot.playlistVideos
+                if let index = episodes.firstIndex(where: { $0.videoCode == snapshot.videoCode }),
+                   index + 1 < episodes.count,
+                   !isPushingSeriesVideo {
+                    pushedSeriesVideoCode = episodes[index + 1].videoCode
+                    isPushingSeriesVideo = true
+                }
+            },
             onBack: { dismiss() },
             onNaturalSize: { size in
                 videoNaturalSize = size
