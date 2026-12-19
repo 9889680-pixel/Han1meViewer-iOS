@@ -188,6 +188,7 @@ private struct VlogPlayerView: UIViewRepresentable {
         private var player: AVPlayer?
         private var currentURL: URL?
         private var endObserver: NSObjectProtocol?
+        private var sizeObservation: NSKeyValueObservation?
 
         func configure(url: URL) {
             guard currentURL != url else { return }
@@ -200,11 +201,23 @@ private struct VlogPlayerView: UIViewRepresentable {
             player.actionAtItemEnd = .none
             self.player = player
             playerLayer.player = player
-            // Official VLOG letterboxes landscape video inside the
-            // vertical page (black bars top/bottom). Aspect-fill
-            // zoomed/crops landscape video to fill the tall page.
+            // Match the mobile-web VLOG page at real device size:
+            // the page is the full screen. Portrait video fills
+            // the whole screen (aspect-fill, slight crop), while
+            // landscape video fits the full width and letterboxes
+            // with black bars top/bottom. A single fixed gravity
+            // made one of the two look wrong: aspect-fill zoomed
+            // landscape video, aspect-fit left portrait video
+            // short of full screen. Decide per video once its
+            // presentation size is known.
             playerLayer.videoGravity = .resizeAspect
             playerLayer.backgroundColor = UIColor.black.cgColor
+            sizeObservation = player.currentItem?.observe(
+                \.presentationSize, options: [.initial, .new]
+            ) { [weak self] item, _ in
+                let size = item.presentationSize
+                DispatchQueue.main.async { self?.updateGravity(for: size) }
+            }
             endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: player.currentItem,
@@ -212,6 +225,15 @@ private struct VlogPlayerView: UIViewRepresentable {
             ) { [weak player] _ in
                 player?.seek(to: .zero)
                 player?.play()
+            }
+        }
+
+        private func updateGravity(for size: CGSize) {
+            guard size.width > 0, size.height > 0 else { return }
+            let gravity: AVLayerVideoGravity =
+                size.width < size.height ? .resizeAspectFill : .resizeAspect
+            if playerLayer.videoGravity != gravity {
+                playerLayer.videoGravity = gravity
             }
         }
 
@@ -231,6 +253,8 @@ private struct VlogPlayerView: UIViewRepresentable {
         }
 
         private func teardownPlayer() {
+            sizeObservation?.invalidate()
+            sizeObservation = nil
             if let endObserver {
                 NotificationCenter.default.removeObserver(endObserver)
                 self.endObserver = nil
