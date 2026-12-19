@@ -163,7 +163,7 @@ class WbbbSiteRepository(
         val grouped = LinkedHashMap<String, MutableList<HanimeInfo>>()
         val seen = HashSet<String>()
         var current: String? = null
-        for (element in doc.allElements) {
+        for (element in doc.getAllElements()) {
             val tag = element.tagName().lowercase()
             if (tag in HEADING_TAGS || element.className().contains("pannel__head") ||
                 element.className().contains("panel-head") ||
@@ -591,7 +591,8 @@ class WbbbSiteRepository(
         // Card container: climb a few levels to find cover + remarks.
         var container: com.fleeksoft.ksoup.nodes.Element? = anchor
         repeat(4) {
-            val parent = container?.parent() ?: return@repeat
+            val parent = container?.parent() as? com.fleeksoft.ksoup.nodes.Element
+                ?: return@repeat
             if (parent.selectFirst("img") != null) container = parent
         }
         val img = anchor.selectFirst("img") ?: container?.selectFirst("img")
