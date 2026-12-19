@@ -200,7 +200,11 @@ private struct VlogPlayerView: UIViewRepresentable {
             player.actionAtItemEnd = .none
             self.player = player
             playerLayer.player = player
-            playerLayer.videoGravity = .resizeAspectFill
+            // Official VLOG letterboxes landscape video inside the
+            // vertical page (black bars top/bottom). Aspect-fill
+            // zoomed/crops landscape video to fill the tall page.
+            playerLayer.videoGravity = .resizeAspect
+            playerLayer.backgroundColor = UIColor.black.cgColor
             endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
                 object: player.currentItem,
