@@ -28,12 +28,20 @@ struct HomeView: View {
     /// when scrolling into view on iPad.
     @State private var viewportWidth: CGFloat = 0
 
-    init(environment: SharedAppEnvironment, isLaunchSite: Bool = false) {
+    /// The site this home instance was built for, passed in with
+    /// the environment so menu checkmark, loading label and data
+    /// source can never disagree (reading live current_site in
+    /// the menu while an old site's view model still rendered
+    /// was the cross-site screenshot: check on 糖心， Pornhub data).
+    let site: AppSite
+
+    init(environment: SharedAppEnvironment, site: AppSite = AppDomain.currentSite, isLaunchSite: Bool = false) {
+        self.site = site
         self.videoFeature = environment.videoFeature()
         self.commentFeature = environment.commentFeature()
         _viewModel = StateObject(wrappedValue: HomeViewModel(
             homeFeature: environment.homeFeature(),
-            site: AppDomain.currentSite,
+            site: site,
             isLaunchSite: isLaunchSite
         ))
     }
@@ -102,19 +110,19 @@ struct HomeView: View {
             // frozen blank page.
             VStack(spacing: 12) {
                 ProgressView()
-                Text("正在加载 \(AppDomain.currentSite.displayName)…")
+                Text("正在加载 \(site.displayName)…")
                     .font(.headline)
                 Text("长时间无响应时，可点右上角切换到其他站点。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                HomeSiteSwitchButton(showsTitle: true)
+                HomeSiteSwitchButton(currentSite: site, showsTitle: true)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.systemGroupedBackground))
             .overlay(alignment: .topTrailing) {
-                HomeSiteSwitchButton()
+                HomeSiteSwitchButton(currentSite: site)
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
             }
@@ -141,7 +149,7 @@ struct HomeView: View {
                         viewModel.load()
                     }
                     .buttonStyle(.borderedProminent)
-                    HomeSiteSwitchButton(showsTitle: true)
+                    HomeSiteSwitchButton(currentSite: site, showsTitle: true)
                     if !isIPBlocked {
                         CloudflareVerifyButton(errorMessage: message)
                     }
@@ -153,12 +161,12 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(.systemGroupedBackground))
                 .overlay(alignment: .topTrailing) {
-                    HomeSiteSwitchButton()
+                    HomeSiteSwitchButton(currentSite: site)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                 }
             }
-        case .loaded(let snapshot) where snapshot.sections.isEmpty:
+        case .loaded(let snapshot) where !snapshot.hasContent:
             // Defensive: an empty snapshot must not render as a
             // blank page (load path already rejects these).
             VStack(spacing: 12) {
@@ -171,7 +179,7 @@ struct HomeView: View {
                     viewModel.load()
                 }
                 .buttonStyle(.borderedProminent)
-                HomeSiteSwitchButton(showsTitle: true)
+                HomeSiteSwitchButton(currentSite: site, showsTitle: true)
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,11 +195,11 @@ struct HomeView: View {
 
             if #available(iOS 26.0, *) {
                 scroll.safeAreaBar(edge: .top, spacing: 0) {
-                    HomeInlineTitleBar(titleState: titleState, usesBarMaterial: false)
+                    HomeInlineTitleBar(titleState: titleState, site: site, usesBarMaterial: false)
                 }
             } else {
                 scroll.overlay(alignment: .top) {
-                    HomeInlineTitleBar(titleState: titleState, usesBarMaterial: true)
+                    HomeInlineTitleBar(titleState: titleState, site: site, usesBarMaterial: true)
                 }
             }
         }
@@ -216,7 +224,7 @@ struct HomeView: View {
             }
 
             LazyVStack(alignment: .leading, spacing: 18) {
-                HomeLargeTitleView(titleState: titleState)
+                HomeLargeTitleView(titleState: titleState, site: site)
 
                 if !banners.isEmpty {
                     HomeBannerCarousel(
@@ -233,7 +241,7 @@ struct HomeView: View {
                 // site's category table) lazy-load their cards when
                 // scrolled into view instead of a bottom button grid.
                 ForEach(sections) { section in
-                    if !section.videos.isEmpty, AppDomain.currentSite == .tangxin {
+                    if !section.videos.isEmpty, site == .tangxin {
                         // 糖心栏目一排横滑，不全部展开；点更多看全量。
                         TangxinHomeSection(section: section, cardWidth: cardWidth, showsMoreLink: showsMoreLink)
                             .equatable()
@@ -247,6 +255,7 @@ struct HomeView: View {
                     } else if showsMoreLink, let searchFeature {
                         HomeLazyCategorySection(
                             section: section,
+                            site: site,
                             cardWidth: cardWidth,
                             searchFeature: searchFeature
                         )
@@ -355,6 +364,7 @@ private final class HomeScrollTitleState: ObservableObject {
 
 private struct HomeLargeTitleView: View {
     @ObservedObject var titleState: HomeScrollTitleState
+    let site: AppSite
 
     var body: some View {
         HStack(alignment: .center) {
@@ -362,7 +372,7 @@ private struct HomeLargeTitleView: View {
                 .font(.largeTitle.bold())
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            HomeSiteSwitchButton()
+            HomeSiteSwitchButton(currentSite: site)
         }
         .padding(.horizontal, 16)
         .padding(.top, {
@@ -374,13 +384,17 @@ private struct HomeLargeTitleView: View {
     }
 }
 
-/// Three-dot button at the home top-right: opens the ten-site menu
+/// Three-dot button at the home top-right: opens the site menu
 /// (current site checked). Picking a site switches immediately
 /// unless 外观 → 切站确认 is on, in which case the confirm alert
 /// shows first — same rule as 我的 → 来源 and 网络 → 站点.
 /// `showsTitle` renders a labelled button for the loading / error
 /// states, where the escape hatch must be unmissable.
 struct HomeSiteSwitchButton: View {
+    /// Site this home was built for; the checkmark reads this,
+    /// not live current_site, so it always matches the data
+    /// on screen even mid-switch.
+    let currentSite: AppSite
     var showsTitle = false
 
     @State private var pendingSite: AppSite?
@@ -389,14 +403,14 @@ struct HomeSiteSwitchButton: View {
         Menu {
             ForEach(AppSite.allCases) { site in
                 Button {
-                    guard site != AppDomain.currentSite else { return }
+                    guard site != currentSite else { return }
                     if AppDomain.siteSwitchConfirmationEnabled {
                         pendingSite = site
                     } else {
                         AppDomain.applySite(site)
                     }
                 } label: {
-                    if site == AppDomain.currentSite {
+                    if site == currentSite {
                         Label(site.displayName, systemImage: "checkmark")
                     } else {
                         Text(verbatim: site.displayName)
@@ -447,6 +461,7 @@ struct HomeSiteSwitchButton: View {
 
 private struct HomeInlineTitleBar: View {
     @ObservedObject var titleState: HomeScrollTitleState
+    let site: AppSite
     let usesBarMaterial: Bool
 
     var body: some View {
@@ -471,7 +486,7 @@ private struct HomeInlineTitleBar: View {
                 .font(.headline)
             HStack {
                 Spacer()
-                HomeSiteSwitchButton()
+                HomeSiteSwitchButton(currentSite: site)
             }
             .padding(.horizontal, 16)
         }
@@ -890,6 +905,7 @@ private enum HomeLazyLoadGate {
 /// of a permanently blank shelf.
 private struct HomeLazyCategorySection: View {
     let section: HomeSectionRow
+    let site: AppSite
     let cardWidth: CGFloat
     @StateObject private var viewModel: SearchViewModel
     @State private var cachedVideos: [HomeVideoRow]
@@ -898,14 +914,15 @@ private struct HomeLazyCategorySection: View {
     private static let cache = HomeLazyShelfCache()
 
     private var cacheKey: String {
-        "\(AppDomain.currentSite.rawValue)|\(section.key)"
+        "\(site.rawValue)|\(section.key)"
     }
 
-    init(section: HomeSectionRow, cardWidth: CGFloat, searchFeature: SearchFeature) {
+    init(section: HomeSectionRow, site: AppSite, cardWidth: CGFloat, searchFeature: SearchFeature) {
         self.section = section
+        self.site = site
         self.cardWidth = cardWidth
         _viewModel = StateObject(wrappedValue: SearchViewModel(searchFeature: searchFeature))
-        _cachedVideos = State(initialValue: Self.cache.videos(for: "\(AppDomain.currentSite.rawValue)|\(section.key)"))
+        _cachedVideos = State(initialValue: Self.cache.videos(for: "\(site.rawValue)|\(section.key)"))
     }
 
     private var loadedVideos: [HomeVideoRow] {

@@ -13,6 +13,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
     private weak var presentedHost: UIViewController?
     private var isPresenting = false
     private var retryWorkItem: DispatchWorkItem?
+    private var watchdogWorkItem: DispatchWorkItem?
     private var presentationStartedAt: Date?
 
     func present(url: URL, cloudflareFeature: CloudflareFeature) {
@@ -85,11 +86,28 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         presentedHost = host
         presentationStartedAt = Date()
         topVC.present(host, animated: true)
+        // Watchdog: present() handed to a view controller that
+        // is being torn down (site-switch tree rebuild) can
+        // silently never appear, parking every waiter behind a
+        // sheet that is not there. If the host has not appeared
+        // within 2s, fail the waiters immediately so callers
+        // land on their error state instead of hanging.
+        watchdogWorkItem?.cancel()
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, let host = self.presentedHost else { return }
+            if host.presentingViewController == nil && !host.isBeingPresented {
+                self.finish(outcome: .failed(String(localized: "Cloudflare 验证页面未能打开，请重试。")))
+            }
+        }
+        watchdogWorkItem = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: watchdog)
     }
 
     private func dismissAndFinish(outcome: ChallengeOutcome) {
         retryWorkItem?.cancel()
         retryWorkItem = nil
+        watchdogWorkItem?.cancel()
+        watchdogWorkItem = nil
         guard let host = presentedHost else {
             finish(outcome: outcome)
             return
@@ -107,6 +125,8 @@ private final class CloudflareTopMostPresenter: ObservableObject {
     private func finish(outcome: ChallengeOutcome) {
         retryWorkItem?.cancel()
         retryWorkItem = nil
+        watchdogWorkItem?.cancel()
+        watchdogWorkItem = nil
         presentedHost = nil
         presentationStartedAt = nil
         isPresenting = false

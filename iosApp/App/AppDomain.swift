@@ -13,8 +13,6 @@ enum AppSite: String, CaseIterable, Identifiable {
     case avtoday
     case jable
     case tangtoutiao
-    case missav
-    case tangxin2
     case asmrhoney
 
     var id: String { rawValue }
@@ -28,8 +26,6 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .avtoday: return "AVToday"
         case .jable: return "Jable"
         case .tangtoutiao: return "汤头条"
-        case .missav: return "MissAV"
-        case .tangxin2: return "集合站"
         case .asmrhoney: return "ASMRHoney"
         }
     }
@@ -86,22 +82,6 @@ enum AppSite: String, CaseIterable, Identifiable {
                 ("tangttiao.cc", "https://tangttiao.cc", "默认"),
                 ("m.tangttiao.cc", "https://m.tangttiao.cc", "备用"),
             ]
-        case .missav:
-            return [
-                ("missav.fans", "https://missav.fans", "默认"),
-                ("missav.media", "https://missav.media", "备用"),
-                ("missav.mrst.one", "https://missav.mrst.one", "备用"),
-            ]
-        case .tangxin2:
-            // 集合站: 麻豆 CMS aggregator, all plugin categories.
-            // Repository rotates these in order and remembers the
-            // first that answers (madou.io TLS fails on device).
-            return [
-                ("91md.me", "https://91md.me", "默认"),
-                ("www.91md.me", "https://www.91md.me", "备用"),
-                ("madou.io", "https://madou.io", "备用"),
-                ("www.madou.io", "https://www.madou.io", "备用"),
-            ]
         case .asmrhoney:
             // ASMRHoney: static JSON catalogue, single verified
             // domain (www does not answer).
@@ -116,14 +96,6 @@ enum AppSite: String, CaseIterable, Identifiable {
     /// Site logo shown in place of a missing artist avatar, so the
     /// author card never shows a blank circle.
     var logoURL: String {
-        // MissAV's favicon is not a usable square logo; the site ships
-        // a dedicated square logo asset.
-        if self == .missav { return "https://missav.fans/missav/logo-square.png" }
-        // 集合站 has no /favicon.ico (404, grey square on the author
-        // card); its template logo png is the real site logo.
-        if self == .tangxin2 {
-            return "https://91md.me/template/ym005_pc/images/logo.png"
-        }
         // 糖心Vlog API lines serve no favicon; use the web front's icon.
         if self == .tangxin {
             return "https://txxkl7s60j.com/favicon.png"
@@ -140,8 +112,7 @@ enum AppSite: String, CaseIterable, Identifiable {
         case .tangxin: return nil
         case .porn91: return "login.php"
         case .avtoday: return nil
-        case .jable, .tangtoutiao, .tangxin2, .asmrhoney: return nil
-        case .missav: return "cn/login"
+        case .jable, .tangtoutiao, .asmrhoney: return nil
         }
     }
 
@@ -158,8 +129,8 @@ enum AppSite: String, CaseIterable, Identifiable {
     /// that needs the in-app WebView verification flow.
     var mayRequireCloudflareVerification: Bool {
         switch self {
-        case .hanime1, .avtoday, .jable, .missav: return true
-        case .pornhub, .tangxin, .porn91, .tangtoutiao, .tangxin2, .asmrhoney: return false
+        case .hanime1, .avtoday, .jable: return true
+        case .pornhub, .tangxin, .porn91, .tangtoutiao, .asmrhoney: return false
         }
     }
 
@@ -186,7 +157,7 @@ enum AppSite: String, CaseIterable, Identifiable {
     var supportsComments: Bool {
         switch self {
         case .hanime1, .pornhub, .porn91: return true
-        case .tangxin, .avtoday, .jable, .tangtoutiao, .missav, .tangxin2, .asmrhoney: return false
+        case .tangxin, .avtoday, .jable, .tangtoutiao, .asmrhoney: return false
         }
     }
 
@@ -233,17 +204,52 @@ enum AppDomain {
         // the removed site's local data stays orphaned, not cleared.
         // 糖心VLOG standalone site was removed; land its users on
         // the main 糖心Vlog site instead of Hanime1.
-        if UserDefaults.standard.string(forKey: currentSiteKey) == "tangxinvlog" {
+        let stored = UserDefaults.standard.string(forKey: currentSiteKey) ?? ""
+        if stored == "tangxinvlog" {
             return .tangxin
         }
-        return AppSite(rawValue: UserDefaults.standard.string(forKey: currentSiteKey) ?? "")
-            ?? .hanime1
+        if let site = AppSite(rawValue: stored) {
+            return site
+        }
+        // Removed sites (missav / tangxin2) or unknown values:
+        // land on the last site that loaded, else Hanime1 — never
+        // boot into a site that no longer exists.
+        if let raw = UserDefaults.standard.string(forKey: lastSuccessfulSiteKey),
+           let last = AppSite(rawValue: raw) {
+            return last
+        }
+        return .hanime1
     }
 
+    private static var pendingApplyWorkItem: DispatchWorkItem?
+
+    /// Deferred by one menu/picker dismiss animation: with
+    /// 切站确认 off, the three switch entries call this while the
+    /// SwiftUI menu / Picker popover is still presented, and
+    /// rebuilding the whole view tree synchronously tore down the
+    /// presenting host mid-presentation (pure white screen, no
+    /// tab bar). Writing defaults + posting the rebuild after
+    /// ~0.35s lets the menu finish dismissing first; rapid
+    /// re-picks coalesce to the last site. The confirm-alert
+    /// path goes through the same deferral harmlessly.
     static func applySite(_ site: AppSite) {
-        UserDefaults.standard.set(site.rawValue, forKey: currentSiteKey)
-        UserDefaults.standard.synchronize()
-        NotificationCenter.default.post(name: siteChangedNotification, object: nil)
+        pendingApplyWorkItem?.cancel()
+        let item = DispatchWorkItem {
+            pendingApplyWorkItem = nil
+            UserDefaults.standard.set(site.rawValue, forKey: currentSiteKey)
+            // Mark the switch target pending until its home
+            // loads (markSiteHomeLoaded clears it): if this
+            // switch white-screens and the user force-quits, the
+            // very next launch falls back instead of re-entering
+            // the dead site. Previously the marker was only
+            // written at launch, so the first restart re-entered
+            // the dead site and only the second fell back.
+            UserDefaults.standard.set(site.rawValue, forKey: launchHomePendingSiteKey)
+            UserDefaults.standard.synchronize()
+            NotificationCenter.default.post(name: siteChangedNotification, object: nil)
+        }
+        pendingApplyWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
     }
 
     /// 外观 → 切站确认. Default off: picking a site switches
@@ -286,6 +292,10 @@ enum AppDomain {
             site = fallback
             defaults.set(site.rawValue, forKey: currentSiteKey)
         }
+        // Persist the resolved site too: a stored removed-site
+        // raw value (missav / tangxin2) must not linger as
+        // current_site behind the fallback.
+        defaults.set(site.rawValue, forKey: currentSiteKey)
         defaults.set(site.rawValue, forKey: launchHomePendingSiteKey)
         defaults.synchronize()
         return site
@@ -552,10 +562,6 @@ enum AppDomain {
             return URL(string: "\(currentBaseURL)/videos/\(encoded)/")
         case .tangtoutiao:
             return URL(string: "\(currentBaseURL)/video/\(encoded)/")
-        case .missav:
-            return URL(string: "\(currentBaseURL)/cn/\(encoded)")
-        case .tangxin2:
-            return URL(string: "\(currentBaseURL)/index.php/vod/detail/id/\(encoded).html")
         case .asmrhoney:
             // Audio tracks carry an "audio:" code prefix and share
             // the site's audio library page.

@@ -33,7 +33,7 @@ enum CloudflareRetryCenter {
     /// user walks away, the wait fails after this bound and the
     /// caller lands on its error state (verify button / retry)
     /// instead of spinning behind a sheet that is not there.
-    private static let waitTimeoutSeconds: UInt64 = 120
+    private static let waitTimeoutSeconds: UInt64 = 85
 
     private static func waitForResolution(url: URL) async throws {
         let id = UUID()

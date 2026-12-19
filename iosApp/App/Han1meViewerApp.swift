@@ -18,6 +18,10 @@ struct Han1meViewerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var sharedEnvironment = Self.makeEnvironment()
     @State private var siteGeneration = UUID()
+    /// Site the current environment / view tree was built for.
+    /// Passed down explicitly so home data, menu checkmark and
+    /// environment always describe the same site.
+    @State private var activeSite = AppDomain.resolveLaunchSite()
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
 
     private static func makeEnvironment() -> SharedAppEnvironment {
@@ -52,8 +56,8 @@ struct Han1meViewerApp: App {
                 // prefetch for the rest (or hold its environment /
                 // database connections open indefinitely).
                 if let snapshot = try? await Self.loadHomeForPrefetch(environment) {
-                    let home = HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1)
-                    if !home.sections.isEmpty {
+                    let home = HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1, site: site)
+                    if home.hasContent {
                         HomeSnapshotCache.shared.store(home, for: site)
                     }
                 }
@@ -165,7 +169,7 @@ struct Han1meViewerApp: App {
     private func tabContent(_ tab: BottomTab) -> some View {
         switch tab {
         case .home:
-            HomeView(environment: sharedEnvironment, isLaunchSite: isLaunchSite)
+            HomeView(environment: sharedEnvironment, site: activeSite, isLaunchSite: isLaunchSite)
         case .mine:
             MineView(environment: sharedEnvironment)
         case .search:
@@ -232,6 +236,7 @@ struct Han1meViewerApp: App {
                     searchState.launchRequest = nil
                     selectedTab = .home
                     isLaunchSite = false
+                    activeSite = AppDomain.currentSite
                     sharedEnvironment = Self.makeEnvironment()
                     siteGeneration = UUID()
                     DownloadManager.shared.configure(environment: sharedEnvironment)
@@ -286,6 +291,7 @@ struct Han1meViewerApp: App {
         // button into the field above the keyboard and shrinks
         // it back into the bottom bar on confirm.
         UIKitTabBarContainer(
+            contentGeneration: siteGeneration,
             visibleTabs: visibleTabs,
             showLabels: showTabLabels,
             selectedTab: selectedTab,
@@ -545,6 +551,12 @@ private final class MinimizingTabBarController: UITabBarController {
 /// UISearchController on its navigation item.
 @available(iOS 26.0, *)
 private struct UIKitTabBarContainer: UIViewControllerRepresentable {
+    /// Bumped on every site switch. The coordinator caches tab
+    /// hosting controllers; without this it kept serving the
+    /// previous site's root views after a switch (menu check
+    /// on the new site, old site's data — or a torn-down white
+    /// screen when the switch tore the presenting host).
+    let contentGeneration: UUID
     let visibleTabs: [BottomTab]
     let showLabels: Bool
     let selectedTab: BottomTab
@@ -589,6 +601,7 @@ private struct UIKitTabBarContainer: UIViewControllerRepresentable {
         private var lastSyncedLabels: Bool?
         private var lastSyncedTitles: [String] = []
         private var didConfigure = false
+        private var lastContentGeneration: UUID?
         /// Expanded bottom safe-area inset baseline; a drop of
         /// more than a few points means the bar minimized.
         private var expandedBottomInset: CGFloat = 0
@@ -599,6 +612,21 @@ private struct UIKitTabBarContainer: UIViewControllerRepresentable {
             makeContent = container.makeContent
             searchState = container.searchState
             visibilityControllers = container.visibilityControllers
+            if lastContentGeneration != container.contentGeneration {
+                let isFirst = lastContentGeneration == nil
+                lastContentGeneration = container.contentGeneration
+                if !isFirst {
+                    // Site switch: drop every cached tab hosting
+                    // controller so tabs rebuild from the new
+                    // makeContent (new site environment) instead
+                    // of rendering the previous site.
+                    tabsByTab.removeAll()
+                    viewControllersByTab.removeAll()
+                    searchController = nil
+                    lastContainerSelectedTab = nil
+                    currentSelected = container.selectedTab
+                }
+            }
             if !didConfigure {
                 didConfigure = true
                 tabBarController.delegate = self

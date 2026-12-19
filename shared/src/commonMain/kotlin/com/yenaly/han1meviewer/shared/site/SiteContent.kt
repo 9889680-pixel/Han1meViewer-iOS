@@ -20,8 +20,6 @@ enum class SiteId(val rawValue: String, val displayName: String) {
     AvToday("avtoday", "AVToday"),
     Jable("jable", "Jable"),
     Tangtoutiao("tangtoutiao", "汤头条"),
-    MissAv("missav", "MissAV"),
-    Tangxin2("tangxin2", "集合站"),
     AsmrHoney("asmrhoney", "ASMRHoney");
 
     companion object {

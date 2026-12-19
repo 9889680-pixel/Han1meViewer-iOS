@@ -44,8 +44,6 @@ import com.yenaly.han1meviewer.shared.site.porn91.Porn91SiteRepository
 import com.yenaly.han1meviewer.shared.site.avtoday.AvTodaySiteRepository
 import com.yenaly.han1meviewer.shared.site.jable.JableSiteRepository
 import com.yenaly.han1meviewer.shared.site.tangtoutiao.TangtoutiaoSiteRepository
-import com.yenaly.han1meviewer.shared.site.missav.MissAvSiteRepository
-import com.yenaly.han1meviewer.shared.site.tangxin2.Tangxin2SiteRepository
 import com.yenaly.han1meviewer.shared.site.asmrhoney.AsmrHoneySiteRepository
 import com.yenaly.han1meviewer.shared.repository.CommentRepository
 import com.yenaly.han1meviewer.shared.repository.FollowingRepository
@@ -104,8 +102,6 @@ class SharedAppEnvironment(
         SiteId.AvToday -> SiteRepositories(AvTodaySiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.Jable -> SiteRepositories(JableSiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.Tangtoutiao -> SiteRepositories(TangtoutiaoSiteRepository(sessionStore, baseUrl, httpClient))
-        SiteId.MissAv -> SiteRepositories(MissAvSiteRepository(sessionStore, baseUrl, httpClient))
-        SiteId.Tangxin2 -> SiteRepositories(Tangxin2SiteRepository(sessionStore, baseUrl, httpClient))
         SiteId.AsmrHoney -> SiteRepositories(AsmrHoneySiteRepository(sessionStore, baseUrl, httpClient))
     }
 

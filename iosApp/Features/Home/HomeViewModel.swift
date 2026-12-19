@@ -91,7 +91,7 @@ final class HomeViewModel: ObservableObject {
         // loadIfNeeded then refreshes it in the background instead of
         // parking the switch on a spinner.
         if let cached = HomeSnapshotCache.shared.snapshot(for: site),
-           !cached.sections.isEmpty {
+           cached.hasContent {
             state = .loaded(cached)
             AppDomain.markSiteHomeLoaded(site)
         }
@@ -156,7 +156,7 @@ final class HomeViewModel: ObservableObject {
     /// sheet is up the deadline stretches (the user is actively
     /// unblocking the load), capped so a parked waiter still ends.
     private static let loadTimeoutSeconds: UInt64 = 60
-    private static let loadTimeoutCapSeconds: UInt64 = 180
+    private static let loadTimeoutCapSeconds: UInt64 = 90
 
     private func loadHomeWithTimeout() async throws -> HomeFeedSnapshot {
         let homeFeature = self.homeFeature
@@ -195,12 +195,18 @@ final class HomeViewModel: ObservableObject {
     private func loadHome(generation: Int) async {
         do {
             let snapshot = try await loadHomeWithTimeout()
-            guard !Task.isCancelled, generation == loadGeneration else { return }
-            let home = HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1)
-            // An empty home is a parse/rotation failure, not a page:
-            // surface the error state instead of a blank loaded
-            // scroll view, and never cache it as a snapshot.
-            guard !home.sections.isEmpty else { throw HomeLoadEmpty() }
+            // Late result for a site the user already switched
+            // away from: discard it instead of rendering or
+            // caching another site's home under this one.
+            guard !Task.isCancelled, generation == loadGeneration,
+                  AppDomain.currentSite == site else { return }
+            let home = HomeScreenSnapshot(snapshot, isAVSite: site != .hanime1, site: site)
+            // Entry-only sections (lazy category shelves with no
+            // videos yet) are not content: a home with no section
+            // carrying videos is a parse/rotation failure, not a
+            // page. Surface the error state instead of a blank
+            // loaded scroll view, and never cache it.
+            guard home.hasContent else { throw HomeLoadEmpty() }
             HomeSnapshotCache.shared.store(home, for: site)
             AppDomain.markSiteHomeLoaded(site)
             loadCount += 1
@@ -297,6 +303,7 @@ final class HomeViewModel: ObservableObject {
             }
             guard !Task.isCancelled, let trailer = try? await homeFeature.loadTrailers() else { return }
             guard !Task.isCancelled, let self, generation == self.loadGeneration,
+                  AppDomain.currentSite == self.site,
                   case .loaded(var home) = self.state, let row = HomeSectionRow(trailer) else { return }
             home.sections.append(row)
             HomeSnapshotCache.shared.store(home, for: self.site)
@@ -308,8 +315,20 @@ final class HomeViewModel: ObservableObject {
 struct HomeScreenSnapshot: Equatable, Codable {
     let banners: [HomeBannerRow]
     var sections: [HomeSectionRow]
+    /// Owning site raw value, recorded at creation so the cache
+    /// can reject a snapshot that landed under another site's
+    /// key. Optional only so pre-existing persisted snapshots
+    /// still decode — those are evicted on read, never rendered.
+    var siteRawValue: String?
 
-    init(_ snapshot: HomeFeedSnapshot, isAVSite: Bool = AppDomain.isAVSite) {
+    /// Real content = at least one section carrying videos.
+    /// Entry-only sections (lazy shelves) alone render blank.
+    var hasContent: Bool {
+        sections.contains { !$0.videos.isEmpty }
+    }
+
+    init(_ snapshot: HomeFeedSnapshot, isAVSite: Bool = AppDomain.isAVSite, site: AppSite = AppDomain.currentSite) {
+        siteRawValue = site.rawValue
         banners = (0..<Int(snapshot.bannerCount())).compactMap { index in
             guard let banner = snapshot.bannerAt(index: Int32(index)) else { return nil }
             return HomeBannerRow(
@@ -509,11 +528,16 @@ final class HomeSnapshotCache: @unchecked Sendable {
     private static let maxVideos = 8192
     private static let maxAge: TimeInterval = 30 * 24 * 60 * 60
 
-    private func isSane(_ entry: Entry) -> Bool {
+    private func isSane(_ entry: Entry, for site: AppSite) -> Bool {
         let age = Date().timeIntervalSince(entry.storedAt)
         guard age >= -60, age <= Self.maxAge else { return false }
+        // Cross-site guard: a snapshot recorded for another site
+        // (or an old one with no site recorded) never renders
+        // under this site; entry-only snapshots are evicted too.
+        guard entry.snapshot.siteRawValue == site.rawValue,
+              entry.snapshot.hasContent else { return false }
         let sections = entry.snapshot.sections
-        guard !sections.isEmpty, sections.count <= Self.maxSections else { return false }
+        guard sections.count <= Self.maxSections else { return false }
         var keys = Set<String>()
         var videoCount = 0
         for section in sections {
@@ -525,7 +549,7 @@ final class HomeSnapshotCache: @unchecked Sendable {
     }
 
     func store(_ snapshot: HomeScreenSnapshot, for site: AppSite) {
-        guard !snapshot.sections.isEmpty else { return }
+        guard snapshot.hasContent, snapshot.siteRawValue == site.rawValue else { return }
         let entry = Entry(storedAt: Date(), snapshot: snapshot)
         lock.lock()
         memory[site] = entry
@@ -540,9 +564,17 @@ final class HomeSnapshotCache: @unchecked Sendable {
     private func entry(for site: AppSite) -> Entry? {
         lock.lock()
         if let cached = memory[site] {
-            touchLocked(site)
+            if isSane(cached, for: site) {
+                touchLocked(site)
+                lock.unlock()
+                return cached
+            }
+            // Cross-site / entry-only memory snapshot: evict.
+            memory.removeValue(forKey: site)
+            recency.removeAll { $0 == site }
             lock.unlock()
-            return cached
+            UserDefaults.standard.removeObject(forKey: defaultsKey(for: site))
+            return nil
         }
         lock.unlock()
         let key = defaultsKey(for: site)
@@ -551,7 +583,7 @@ final class HomeSnapshotCache: @unchecked Sendable {
         }
         guard data.count <= Self.maxPersistedBytes,
               let decoded = try? JSONDecoder().decode(Entry.self, from: data),
-              isSane(decoded) else {
+              isSane(decoded, for: site) else {
             // Bad snapshot: evict it so no later launch decodes it
             // again; the home simply loads fresh (or fails cleanly
             // into the error state / launch fallback).
