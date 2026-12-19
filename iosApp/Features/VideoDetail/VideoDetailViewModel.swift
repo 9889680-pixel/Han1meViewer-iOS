@@ -246,8 +246,35 @@ final class VideoDetailPrefetchCache {
             order.removeAll { $0 == key }
             return nil
         }
-        if let snapshot = entry.snapshot { return snapshot }
-        return await entry.task.value
+        if let snapshot = entry.snapshot {
+            return snapshot.playbackSources.isEmpty ? nil : snapshot
+        }
+        // Never wait on an in-flight prefetch forever: a stalled
+        // detail request (e.g. 糖心 token splash race) would leave
+        // the page on the preview spinner with no error and no
+        // retry. Give it a short grace period, then drop it and
+        // let the normal load path run.
+        let result = await withTaskGroup(of: VideoDetailScreenSnapshot??.self) { group in
+            group.addTask { await entry.task.value }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return nil
+            }
+            var first: VideoDetailScreenSnapshot??
+            for await value in group {
+                first = value
+                break
+            }
+            group.cancelAll()
+            return first ?? nil
+        }
+        guard let result, !result.playbackSources.isEmpty else {
+            entry.task.cancel()
+            entries.removeValue(forKey: key)
+            order.removeAll { $0 == key }
+            return nil
+        }
+        return result
     }
 
     private func prune() {

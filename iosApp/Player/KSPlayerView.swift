@@ -51,6 +51,7 @@ struct KSPlayerView: View {
     /// quality menu in bottomBar; switching value re-evaluates `body` and
     /// rebuilds KSVideoPlayer with the new url.
     @State private var selectedSourceID: String?
+    @State private var userPickedSource = false
     /// Sources already auto-tried after a playback failure or a
     /// stuck initial buffer (line fallback), so dead lines cannot
     /// ping-pong forever.
@@ -377,6 +378,7 @@ struct KSPlayerView: View {
             AppLogger.log("player stall fallback source=\(fallback.label) after=\(active.label)")
             switchPlaybackSource(to: fallback, automatically: true)
             shouldAutoPlayCurrentSource = true
+            scheduleInitialStallWatchdog()
         }
     }
 
@@ -389,14 +391,13 @@ struct KSPlayerView: View {
     private func startLineRaceIfNeeded() {
         // Scoped to 糖心 only; other sites keep their defaults.
         guard AppDomain.currentSite == .tangxin,
-              lineRaceTask == nil, selectedSourceID == nil,
+              lineRaceTask == nil, !userPickedSource,
               !currentSourceBecamePlayable,
-              let active = activeSource,
-              active.label.contains("线路") else { return }
+              let active = activeSource else { return }
         let episodeSuffix = active.label.components(separatedBy: " · ").dropFirst().first
         let challengers = snapshot.playbackSources.filter { candidate in
             candidate.id != active.id
-                && candidate.label.contains("线路")
+                && !failedSourceIDs.contains(candidate.id)
                 && candidate.label.components(separatedBy: " · ").dropFirst().first == episodeSuffix
         }
         guard !challengers.isEmpty else { return }
@@ -426,7 +427,7 @@ struct KSPlayerView: View {
             guard let winner, !Task.isCancelled,
                   !currentSourceBecamePlayable,
                   playbackState.isViewVisible,
-                  selectedSourceID == nil,
+                  !userPickedSource,
                   activeSource?.id == active.id else { return }
             AppLogger.log(
                 "player line race winner=\(winner.label) over=\(active.label) "
@@ -638,6 +639,10 @@ struct KSPlayerView: View {
         // (startLineRaceIfNeeded is scoped to 糖心 only).
         if isFirstMount {
             startLineRaceIfNeeded()
+            // Watchdog from mount, not only on .buffering: a dead
+            // line can sit in preparing without ever emitting
+            // buffering, and then no fallback would ever fire.
+            scheduleInitialStallWatchdog()
         }
         if isFirstMount {
             statusObserver.setPlaybackRequested(shouldAutoPlayCurrentSource ?? autoPlayOnEnter)
@@ -852,6 +857,7 @@ struct KSPlayerView: View {
     private func switchPlaybackSource(to source: VideoPlaybackSourceRow, automatically: Bool) {
         guard activeSource?.id != source.id else { return }
         if !automatically {
+            userPickedSource = true
             lineRaceTask?.cancel()
             lineRaceTask = nil
         }

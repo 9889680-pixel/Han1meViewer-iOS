@@ -35,7 +35,10 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -110,13 +113,14 @@ class TangxinSiteRepository(
         // channel fetch so the first detail tap does not pay the
         // splash race serially. Failure is ignored here; detail
         // keeps its own refresh/retry path.
-        val channels = coroutineScope {
-            val tokenDeferred = async {
-                runCatching { accountToken(forceRefresh = false) }
-            }
-            val loaded = loadChannels()
-            tokenDeferred.await()
-            loaded
+        // Detached: awaiting the prewarm here let a dead splash
+        // race hold tokenLock for up to ~50s ahead of the channel
+        // fetch and the first detail tap, leaving detail stuck on
+        // the preview spinner. Channels/detail take the lock
+        // themselves when they actually need the token.
+        val channels = loadChannels()
+        CoroutineScope(Dispatchers.Default).launch {
+            runCatching { accountToken(forceRefresh = false) }
         }
         // Official layout: the default channel （精选） columns in
         // server order, each a two-column grid in the UI layer,
@@ -540,7 +544,9 @@ class TangxinSiteRepository(
         repeat(2) { attempt ->
             val token = accountToken(forceRefresh = forceTokenRefresh || attempt > 0)
             if (workingBase == null) selectApiBase(token)
+            val attemptDeadline = currentEpochMillis() + 25_000L
             for (base in apiBases()) {
+                if (currentEpochMillis() >= attemptDeadline) break
                 try {
                     val result = withTimeoutOrNull(REQUEST_TIMEOUT_MILLIS) {
                         callApiOnce(base, path, data, token)
