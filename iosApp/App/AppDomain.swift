@@ -298,7 +298,28 @@ enum AppDomain {
         defaults.set(site.rawValue, forKey: currentSiteKey)
         defaults.set(site.rawValue, forKey: launchHomePendingSiteKey)
         defaults.synchronize()
+        scheduleLaunchWatchdog(launchSite: site)
         return site
+    }
+
+    /// Boot rescue that does not depend on any view rendering:
+    /// the previous watchdog lived in the root view's onAppear,
+    /// so a root that never produced a visible frame (blank
+    /// container / covering sheet) never ran it and restart
+    /// re-entered the dead site. Scheduled here, at launch-site
+    /// resolution, on the main queue; fires at 4s and again at
+    /// 10s if the launch home still has not marked itself
+    /// visible and the user has not switched away manually.
+    private static func scheduleLaunchWatchdog(launchSite: AppSite) {
+        for delay in [4.0, 10.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard currentSite == launchSite,
+                      visibleHomeSite != launchSite,
+                      let fallback = fallbackSite(excluding: launchSite)
+                else { return }
+                applySite(fallback)
+            }
+        }
     }
 
     /// A site known to work: the last one whose home loaded, else

@@ -35,6 +35,11 @@ struct Han1meViewerApp: App {
     /// switched-to site shows its error state instead.
     @State private var isLaunchSite = true
     @State private var didStartLaunchWatchdog = false
+    /// Boot rescue card: shown over the root if the launch home
+    /// has not marked itself visible shortly after launch, so a
+    /// blank container still offers a way out (switch site)
+    /// instead of a pure white lock-in.
+    @State private var showBootRescue = false
 
     /// Launch watchdog: if the launch site's home has not
     /// reached a visible loaded/failed state within 3s, the
@@ -240,7 +245,12 @@ struct Han1meViewerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            rootView
+            ZStack {
+                rootView
+                if showBootRescue {
+                    bootRescueCard
+                }
+            }
                 .preferredColorScheme(AppAppearance(rawValue: appearanceRaw)?.colorScheme)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Paint the entire scene, but let controls respect its safe areas.
@@ -252,11 +262,27 @@ struct Han1meViewerApp: App {
                     AppLogger.log("app launched ios=\(UIDevice.current.systemVersion)")
                     startLaunchWatchdog()
                     startIdlePrefetch()
+                    Task { @MainActor in
+                        for _ in 0..<24 {
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                            if AppDomain.visibleHomeSite == activeSite {
+                                showBootRescue = false
+                                return
+                            }
+                        }
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        if AppDomain.visibleHomeSite != activeSite {
+                            showBootRescue = true
+                        }
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: AppDomain.siteChangedNotification)) { _ in
                     // Switch sites in place: rebuild the environment and the
                     // whole view tree for the new site without restarting.
                     // Per-site cookies/history stay isolated in storage.
+                    showBootRescue = false
                     deepLinkedVideo = nil
                     searchState.launchRequest = nil
                     for controller in [homeTabBarVisibility, mineTabBarVisibility,
@@ -298,6 +324,32 @@ struct Han1meViewerApp: App {
                     )
                 )
         }
+    }
+
+    private var bootRescueCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text("\(activeSite.displayName) 首页没有打开")
+                .font(.headline)
+            Text("可以切换到其他站点，或稍等自动恢复。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            ForEach(AppSite.allCases.filter { $0 != activeSite }.prefix(4)) { site in
+                Button(site.displayName) {
+                    showBootRescue = false
+                    AppDomain.applySite(site)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Button("继续等待") { showBootRescue = false }
+                .buttonStyle(.bordered)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
     }
 
     @ViewBuilder

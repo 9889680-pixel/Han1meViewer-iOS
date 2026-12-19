@@ -127,6 +127,7 @@ private final class CloudflareTopMostPresenter: ObservableObject {
         )
         let host = UIHostingController(rootView: view)
         host.modalPresentationStyle = .fullScreen
+        host.view.backgroundColor = .systemBackground
         presentedHost = host
         presentationStartedAt = Date()
         topVC.present(host, animated: true)

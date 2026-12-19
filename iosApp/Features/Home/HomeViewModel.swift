@@ -167,9 +167,14 @@ final class HomeViewModel: ObservableObject {
         let box = AsyncRaceBox<HomeFeedSnapshot>()
         let work = Task { @MainActor in
             do {
-                let snapshot = try await CloudflareRetryCenter.retryOnCloudflare {
-                    try await homeFeature.loadHome()
-                }
+                // No auto-presented Cloudflare sheet from the home
+                // load: a challenge sheet presented during boot /
+                // site-switch tree rebuild can cover the whole
+                // screen blank (pure white, no tab bar, restart
+                // re-enters and re-presents). A CF-blocked home
+                // lands on the failed state instead, which carries
+                // the manual verify button and the switch menu.
+                let snapshot = try await homeFeature.loadHome()
                 box.resume(with: .success(snapshot))
             } catch {
                 box.resume(with: .failure(error))
@@ -542,11 +547,25 @@ final class HomeSnapshotCache: @unchecked Sendable {
         guard entry.snapshot.siteRawValue == site.rawValue,
               entry.snapshot.hasContent else { return false }
         let sections = entry.snapshot.sections
-        guard sections.count <= Self.maxSections else { return false }
+        guard sections.count <= 64 else { return false }
         var keys = Set<String>()
         var videoCount = 0
         for section in sections {
-            guard keys.insert(section.key).inserted else { return false }
+            guard !section.key.isEmpty, section.key.count <= 200,
+                  section.title.count <= 200,
+                  section.videos.count <= 200,
+                  keys.insert(section.key).inserted else { return false }
+            var codes = Set<String>()
+            for video in section.videos {
+                guard !video.videoCode.isEmpty, video.videoCode.count <= 500,
+                      video.title.count <= 1000,
+                      codes.insert(video.videoCode).inserted else { return false }
+                if let cover = video.coverUrl, !cover.isEmpty {
+                    guard cover.count <= 2000,
+                          cover.hasPrefix("https://") || cover.hasPrefix("http://")
+                    else { return false }
+                }
+            }
             videoCount += section.videos.count
             guard videoCount <= Self.maxVideos else { return false }
         }
