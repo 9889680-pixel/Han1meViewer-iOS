@@ -197,6 +197,27 @@ enum AppAppearance: String, CaseIterable {
 
 enum AppDomain {
     static let siteChangedNotification = Notification.Name("AppSiteChanged")
+    /// Posted when a video detail page is entered / the last one
+    /// is left, so idle home prefetch pauses during the push
+    /// transition + playback and resumes afterwards.
+    static let pausePrefetchNotification = Notification.Name("PauseIdlePrefetch")
+    static let resumePrefetchNotification = Notification.Name("ResumeIdlePrefetch")
+
+    private static var detailPageDepth = 0
+
+    static func detailPageEntered() {
+        detailPageDepth += 1
+        if detailPageDepth == 1 {
+            NotificationCenter.default.post(name: pausePrefetchNotification, object: nil)
+        }
+    }
+
+    static func detailPageExited() {
+        detailPageDepth = max(0, detailPageDepth - 1)
+        if detailPageDepth == 0 {
+            NotificationCenter.default.post(name: resumePrefetchNotification, object: nil)
+        }
+    }
 
     private static let currentSiteKey = "current_site"
     // Legacy Hanime1 keys, kept so existing installs migrate in place.

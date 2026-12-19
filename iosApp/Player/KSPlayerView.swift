@@ -350,13 +350,24 @@ struct KSPlayerView: View {
 
     /// Opening-buffer watchdog: some lines accept the connection
     /// then never deliver (the player sits on the spinner at line
-    /// selection). If the first buffer has not finished within
-    /// 10s and an untried sibling line exists, switch to it once
-    /// instead of leaving the user stuck on a dead line.
+    /// selection). The default line plays first with no competing
+    /// probes; only if it is still buffering after 3s does the
+    /// line race start probing challengers, and if the first
+    /// buffer has not finished within 10s total an untried
+    /// sibling line is switched to once instead of leaving the
+    /// user stuck on a dead line.
     private func scheduleInitialStallWatchdog() {
         guard !currentSourceBecamePlayable, initialStallTask == nil else { return }
         initialStallTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, !currentSourceBecamePlayable,
+                  playbackState.isViewVisible else {
+                initialStallTask = nil
+                return
+            }
+            // Default line is stalling: now probe challengers.
+            startLineRaceIfNeeded()
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
             initialStallTask = nil
             guard !Task.isCancelled, !currentSourceBecamePlayable,
                   playbackState.isViewVisible,
@@ -619,7 +630,9 @@ struct KSPlayerView: View {
         SystemVolumeController.acquire()
         volumeObserver.start()
         let isFirstMount = playbackState.markAppear()
-        if isFirstMount { startLineRaceIfNeeded() }
+        // No line race on mount: the default line gets the full
+        // bandwidth for its first frame. Probing challengers only
+        // starts from the stall watchdog if buffering persists.
         if isFirstMount {
             statusObserver.setPlaybackRequested(shouldAutoPlayCurrentSource ?? autoPlayOnEnter)
         }

@@ -31,6 +31,13 @@ struct VideoDetailView: View {
     /// Favorite state shown before the snapshot loads; nil until the
     /// user toggles, then mirrors the store write.
     @State private var previewFavoriteOverride: Bool?
+    /// Staged rendering: player + introduction land first; the
+    /// related grid / playlist / sidebar mount a beat later so the
+    /// loaded transition is not one giant same-frame rebuild.
+    @State private var heavySectionsReady = false
+    /// Comments build + load only once the 评论 tab is opened.
+    @State private var commentsActivated = false
+    @State private var didPausePrefetch = false
     @Environment(\.dismiss) private var dismiss
 
     init(
@@ -83,18 +90,40 @@ struct VideoDetailView: View {
             // hidesTabBarOnAppear() drives the shared TabBarVisibilityController:
             // .onAppear sets hidden; .onDisappear withAnimation sets visible
             // again, producing the slide-in/out animation.
-            .hidesTabBarOnAppear()
+            .hidesTabBarOnAppear(animated: false)
             .statusBarHidden(isPlayerFullscreen)
             .ignoresSafeArea(edges: isPlayerFullscreen ? .all : [])
             .task {
                 viewModel.loadIfNeeded(videoCode: videoCode)
-                // Comments load in parallel with the detail instead of
-                // waiting for the user to open the 评论 tab.
-                if AppDomain.currentSite.supportsComments {
+                // Comments no longer load in parallel: they competed
+                // with the detail request and player first frame.
+                // They build + load when the 评论 tab is opened.
+            }
+            .task(id: loadedVideoCode) {
+                // Second stage of the loaded render, ~one transition
+                // beat after player + introduction are on screen.
+                guard loadedVideoCode != nil, !heavySectionsReady else { return }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled else { return }
+                heavySectionsReady = true
+            }
+            .onValueChange(of: selectedTab) { tab in
+                if tab == .comments, AppDomain.currentSite.supportsComments {
+                    commentsActivated = true
                     commentViewModel.loadIfNeeded()
                 }
             }
+            .onAppear {
+                if !didPausePrefetch {
+                    didPausePrefetch = true
+                    AppDomain.detailPageEntered()
+                }
+            }
             .onDisappear {
+                if didPausePrefetch {
+                    didPausePrefetch = false
+                    AppDomain.detailPageExited()
+                }
                 orientationWorkItem?.cancel()
                 orientationWorkItem = nil
                 if isPlayerFullscreen || hasOrientationLock {
@@ -186,6 +215,13 @@ struct VideoDetailView: View {
         return .landscape
     }
 
+    private var loadedVideoCode: String? {
+        if case .loaded(let snapshot) = viewModel.state {
+            return snapshot.videoCode
+        }
+        return nil
+    }
+
     @ViewBuilder
     private var content: some View {
         switch viewModel.state {
@@ -262,12 +298,21 @@ struct VideoDetailView: View {
 
                     if isWide {
                         Divider()
-                        TabletRelatedSidebar(
-                            videos: snapshot.relatedVideos,
-                            videoFeature: videoFeature,
-                            commentFeature: commentFeature,
-                            coverLayout: AppDomain.currentSite.coverLayout
-                        )
+                        // Sidebar is heavy (full related grid): mount
+                        // it in the second render stage, keep the
+                        // slot width reserved meanwhile.
+                        Group {
+                            if heavySectionsReady {
+                                TabletRelatedSidebar(
+                                    videos: snapshot.relatedVideos,
+                                    videoFeature: videoFeature,
+                                    commentFeature: commentFeature,
+                                    coverLayout: AppDomain.currentSite.coverLayout
+                                )
+                            } else {
+                                Color(.systemBackground)
+                            }
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color(.systemBackground))
                     }
@@ -347,7 +392,8 @@ struct VideoDetailView: View {
                         pushedSeriesVideoCode = $0
                         isPushingSeriesVideo = true
                     },
-                    showsRelated: showsRelated
+                    showsRelated: showsRelated,
+                    showsHeavySections: heavySectionsReady
                 )
                 .padding(.top, 16)
                 .padding(.bottom, 44)
@@ -359,7 +405,16 @@ struct VideoDetailView: View {
             .tag(VideoPageTab.introduction)
 
             if AppDomain.currentSite.supportsComments {
-                CommentView(viewModel: commentViewModel)
+                // Lazy: the comment tree is only built after the
+                // user actually opens the 评论 tab, not during the
+                // detail's first loaded frame.
+                Group {
+                    if commentsActivated {
+                        CommentView(viewModel: commentViewModel)
+                    } else {
+                        Color(.systemGroupedBackground)
+                    }
+                }
                 .background(PagerEdgePopPriorityBridge())
                 .tag(VideoPageTab.comments)
             }
@@ -385,7 +440,13 @@ extension VideoDetailView {
                         height: playerHeight(panelWidth: proxy.size.width, parentHeight: proxy.size.height)
                     )
                     .overlay {
-                        CachedRemoteImage(urlString: preview.coverUrl, resizeWidth: 720)
+                        // Same resize bucket as the home card so the
+                        // preview hits the card's cached image instead
+                        // of re-decoding a 720-wide variant (flash).
+                        CachedRemoteImage(
+                            urlString: preview.coverUrl,
+                            resizeWidth: VideoCardLayoutMetrics.defaultHomeCoverWidth
+                        )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipped()
                     }

@@ -10,6 +10,9 @@ struct AndroidStyleIntroduction: View {
     let onShowMessage: (String) -> Void
     let onOpenSeriesVideo: (String) -> Void
     let showsRelated: Bool
+    /// Second render stage: playlist + related grid mount after
+    /// player + introduction, not in the loaded first frame.
+    var showsHeavySections: Bool = true
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
@@ -48,7 +51,7 @@ struct AndroidStyleIntroduction: View {
                 TagFlow(tags: snapshot.tags, videoFeature: videoFeature, commentFeature: commentFeature)
             }
 
-            if !snapshot.playlistVideos.isEmpty {
+            if showsHeavySections && !snapshot.playlistVideos.isEmpty {
                 HorizontalVideoSection(
                     title: "系列影片",
                     subtitle: snapshot.playlistName,
@@ -58,7 +61,7 @@ struct AndroidStyleIntroduction: View {
                 )
             }
 
-            if showsRelated && !snapshot.relatedVideos.isEmpty {
+            if showsHeavySections && showsRelated && !snapshot.relatedVideos.isEmpty {
                 RelatedVideoGrid(
                     videos: snapshot.relatedVideos,
                     videoFeature: videoFeature,

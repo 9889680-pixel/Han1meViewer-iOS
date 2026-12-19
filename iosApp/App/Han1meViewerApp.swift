@@ -370,6 +370,15 @@ struct Han1meViewerApp: App {
                     }
                     startIdlePrefetch()
                 }
+                .onReceive(NotificationCenter.default.publisher(for: AppDomain.pausePrefetchNotification)) { _ in
+                    // Detail push/playback owns the bandwidth and
+                    // main thread; idle site prefetch stands down.
+                    prefetchTask?.cancel()
+                    prefetchTask = nil
+                }
+                .onReceive(NotificationCenter.default.publisher(for: AppDomain.resumePrefetchNotification)) { _ in
+                    startIdlePrefetch()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: SearchNavigationCenter.requestNotification)) { notification in
                     if let keyword = notification.userInfo?[SearchNavigationCenter.keywordKey] as? String {
                         openSearch(keyword: keyword)
@@ -812,9 +821,9 @@ private struct UIKitTabBarContainer: UIViewControllerRepresentable {
             // real UIKit tab bar (the SwiftUI toolbar binding alone
             // cannot reach it from inside a hosting controller).
             for (tab, controller) in visibilityControllers {
-                controller.onVisibilityChange = { [weak self] _ in
+                controller.onVisibilityChange = { [weak self] _, animated in
                     guard let self, self.currentSelected == tab else { return }
-                    self.applyTabBarVisibility(animated: true)
+                    self.applyTabBarVisibility(animated: animated)
                 }
             }
 

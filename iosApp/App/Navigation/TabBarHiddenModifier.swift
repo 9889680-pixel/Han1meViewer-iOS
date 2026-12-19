@@ -17,7 +17,7 @@ final class TabBarVisibilityController: ObservableObject {
     /// UIKit tab container hook: pushed pages flipping visibility
     /// also hide/show the real UITabBar, which the SwiftUI toolbar
     /// binding cannot reach from inside a hosting controller.
-    var onVisibilityChange: ((Visibility) -> Void)?
+    var onVisibilityChange: ((Visibility, Bool) -> Void)?
 
     /// Reference count of pushed sub-pages currently asking the tab bar to
     /// stay hidden. Multiple-level pushes (e.g. detail → another detail) keep
@@ -34,7 +34,7 @@ final class TabBarVisibilityController: ObservableObject {
         } else {
             visibility = target
         }
-        onVisibilityChange?(target)
+        onVisibilityChange?(target, animated)
     }
 
     /// Site switch: drop every hidden request and show the bar.
@@ -44,7 +44,7 @@ final class TabBarVisibilityController: ObservableObject {
     func forceVisible() {
         hiddenRequesters = 0
         visibility = .visible
-        onVisibilityChange?(.visible)
+        onVisibilityChange?(.visible, false)
     }
 
     func release(animated: Bool = true) {
@@ -58,7 +58,7 @@ final class TabBarVisibilityController: ObservableObject {
         } else {
             visibility = target
         }
-        onVisibilityChange?(target)
+        onVisibilityChange?(target, animated)
     }
 }
 
@@ -73,8 +73,8 @@ extension View {
     /// unresponsive-page bug, so we fall back to the simpler destination
     /// `.toolbar(.hidden, for: .tabBar)` (no animation, but correct).
     @MainActor
-    func hidesTabBarOnAppear() -> some View {
-        modifier(HidesTabBarModifier())
+    func hidesTabBarOnAppear(animated: Bool = true) -> some View {
+        modifier(HidesTabBarModifier(hideAnimated: animated))
     }
 }
 
@@ -92,6 +92,10 @@ struct TabBarHiding: ViewModifier {
 }
 
 private struct HidesTabBarModifier: ViewModifier {
+    /// Detail pushes pass false: the bar hides instantly instead
+    /// of running its own slide animation inside the push
+    /// transition (double layout). Restore stays animated.
+    var hideAnimated: Bool = true
     @Environment(\.tabBarVisibility) private var injected: TabBarVisibilityController?
     @StateObject private var fallback = TabBarVisibilityController()
     @State private var didAcquireHidden = false
@@ -110,7 +114,7 @@ private struct HidesTabBarModifier: ViewModifier {
                 .onAppear {
                     guard !didAcquireHidden else { return }
                     didAcquireHidden = true
-                    controller.acquireHidden(animated: true)
+                    controller.acquireHidden(animated: hideAnimated)
                 }
                 .onDisappear {
                     guard didAcquireHidden else { return }
